@@ -21,9 +21,11 @@ win:
   target:
     - nsis
     - portable
-  artifactName: event-type-finder-windows-${arch}-${target}.${ext}
 nsis:
+  artifactName: event-type-finder-windows-${arch}-setup.${ext}
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+portable:
+  artifactName: event-type-finder-windows-${arch}-portable.${ext}
