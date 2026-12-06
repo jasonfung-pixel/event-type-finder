@@ -23,3 +23,14 @@ data/*.tmp
 .DS_Store
 .vscode/
 .idea/
+
+# Packaged desktop & Android client dependencies / build artifacts
+clients/node_modules/
+clients/dist-web/
+clients/desktop/dist/
+clients/android/.gradle/
+clients/android/local.properties
+clients/android/**/build/
+*.apk
+*.dmg
+*.exe

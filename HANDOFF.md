@@ -122,3 +122,16 @@ python -m app.server
   python3 -m app.auth set-user <username> <admin|grid> <password> [display_name]
   ```
 - 在 Windows Antigravity 新开对话继续工作时，直接向助手提供一句提示（例如：`请先查看 HANDOFF.md，这是项目交接上下文，我们继续开发/部署...`），需要操作服务器时再单独把对应的 SSH 凭据发给当前会话即可。
+
+---
+
+## 6. 跨平台客户端工程（Windows / macOS / Android）
+
+- **`clients/`**：包含桌面端（Electron：`desktop/main.js`、`desktop/preload.js`、`desktop/electron-builder.yml`）与安卓端（Capacitor：`capacitor.config.json`、`android/`），通过 `clients/scripts/prepare-web.mjs` 从 `static/` 与 `data/catalog.json` 单一真源打包静态资源。
+- **混合双模引擎（`static/offline-engine.js`）**：
+  - 云端模式：通过 `Authorization: Bearer <token>`（及本地应用专属 CORS）连接 `https://events.fyg456.bond`、`https://events.leonfung.xyz` 或自定义服务器，并自动缓存 `/api/catalog` 到本地；
+  - 离线模式：未联网时一键进入离线单机模式，在本地执行与 `app/search.py` 对齐的同义词检索、0–100 契合度打分与标准上报模板生成，若配置了个人模型 API Key 也可直连大模型。
+- **三端构建命令与 GitHub Actions（`.github/workflows/build-apps.yml`）**：
+  - 离线测试：`cd clients && npm run test:offline`
+  - macOS 本地构建：`cd clients && CSC_IDENTITY_AUTO_DISCOVERY=false npm run desktop:build:mac`
+  - Windows / macOS / Android（`.exe` + `.dmg` + `.apk`）云端构建：推送至 GitHub `main`（或打 `v*` 标签触发 Release）自动构建并输出安装包产物。

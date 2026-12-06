@@ -1,0 +1,134 @@
+name: Build Cross-Platform Apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "clients/**"
+      - "static/**"
+      - "data/catalog.json"
+      - ".github/workflows/build-apps.yml"
+    tags:
+      - "v*"
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run Python backend and auth/RBAC tests
+        run: python3 -m unittest discover -s tests -v
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: clients/package-lock.json
+      - name: Install client dependencies
+        working-directory: clients
+        run: npm ci
+      - name: Run offline engine tests
+        working-directory: clients
+        run: npm run test:offline
+      - name: Build Windows installer (.exe)
+        working-directory: clients
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: npm run desktop:build:win
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: event-type-finder-windows
+          path: |
+            clients/desktop/dist/*.exe
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: clients/package-lock.json
+      - name: Install client dependencies
+        working-directory: clients
+        run: npm ci
+      - name: Run offline engine tests
+        working-directory: clients
+        run: npm run test:offline
+      - name: Build macOS DMG and ZIP
+        working-directory: clients
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm run prepare-web
+          npx electron-builder --config desktop/electron-builder.yml --mac --arm64 --x64
+      - name: Upload macOS installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: event-type-finder-macos
+          path: |
+            clients/desktop/dist/*.dmg
+            clients/desktop/dist/*.zip
+          if-no-files-found: error
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: clients/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - uses: android-actions/setup-android@v3
+      - name: Install client dependencies
+        working-directory: clients
+        run: npm ci
+      - name: Run offline engine tests and sync Android web assets
+        working-directory: clients
+        run: |
+          npm run test:offline
+          npx cap telemetry off
+          npx cap sync android
+      - name: Build installable Android APK
+        working-directory: clients/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../event-type-finder-android.apk
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: event-type-finder-android
+          path: clients/event-type-finder-android.apk
+          if-no-files-found: error
+
+  publish-release:
+    needs: [python-tests, build-windows, build-macos, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*

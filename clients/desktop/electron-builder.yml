@@ -1,0 +1,29 @@
+appId: bond.fyg456.eventfinder
+productName: 事件上报助手
+directories:
+  output: desktop/dist
+files:
+  - desktop/main.js
+  - desktop/preload.js
+  - dist-web/**/*
+  - resources/icon.png
+  - package.json
+mac:
+  category: public.app-category.productivity
+  icon: resources/icon.png
+  identity: null
+  target:
+    - dmg
+    - zip
+  artifactName: event-type-finder-macos-${arch}.${ext}
+win:
+  icon: resources/icon.png
+  target:
+    - nsis
+    - portable
+  artifactName: event-type-finder-windows-${arch}-${target}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

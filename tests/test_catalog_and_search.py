@@ -1066,6 +1066,103 @@ class AuthAndRBACTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_bearer_token_and_app_cors_origins(self) -> None:
+        os.environ["QUIET_LOGS"] = "1"
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            temp_catalog_path = td_path / "catalog.json"
+            users_path = td_path / "users.json"
+            shutil.copy2(CATALOG_PATH, temp_catalog_path)
+
+            manager = AuthManager.from_paths(users_path, td_path / ".auth_secret")
+            manager.set_user("admin1", "admin", "AdminPass99!", "管理员")
+            manager.set_user("grid1", "grid", "GridPass88!", "网格员")
+
+            server = create_server(
+                host="127.0.0.1",
+                port=0,
+                catalog_path=temp_catalog_path,
+                users_path=users_path,
+            )
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+
+            try:
+                # Default web login omits raw token
+                web_req = urllib.request.Request(
+                    f"{base}/api/auth/login",
+                    data=json.dumps({"username": "grid1", "password": "GridPass88!"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(web_req) as r:
+                    web_body = json.loads(r.read().decode("utf-8"))
+                    self.assertNotIn("token", web_body)
+
+                # Native client login with include_token=True returns bearer token
+                app_req = urllib.request.Request(
+                    f"{base}/api/auth/login",
+                    data=json.dumps(
+                        {"username": "grid1", "password": "GridPass88!", "include_token": True}
+                    ).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Origin": "https://localhost"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(app_req) as r:
+                    self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "https://localhost")
+                    app_body = json.loads(r.read().decode("utf-8"))
+                    grid_token = app_body["token"]
+                    self.assertTrue(grid_token)
+
+                # Cookie-less Bearer authentication works for search and enforces RBAC
+                search_req = urllib.request.Request(
+                    f"{base}/api/search?q={urllib.parse.quote('路灯')}&limit=3",
+                    headers={"Authorization": f"Bearer {grid_token}"},
+                )
+                with urllib.request.urlopen(search_req) as r:
+                    self.assertEqual(r.status, 200)
+                    self.assertGreater(len(json.loads(r.read().decode("utf-8"))["results"]), 0)
+
+                rbac_req = urllib.request.Request(
+                    f"{base}/api/auth/users",
+                    headers={"Authorization": f"Bearer {grid_token}"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(rbac_req)
+                self.assertEqual(ctx.exception.code, 403)
+
+                bad_req = urllib.request.Request(
+                    f"{base}/api/search?q=test",
+                    headers={"Authorization": "Bearer invalid.token"},
+                )
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    urllib.request.urlopen(bad_req)
+                self.assertEqual(ctx.exception.code, 401)
+
+                # CORS preflight allows Capacitor/app origins and blocks arbitrary third-party sites
+                opt_ok = urllib.request.Request(
+                    f"{base}/api/auth/login",
+                    headers={"Origin": "capacitor://localhost"},
+                    method="OPTIONS",
+                )
+                with urllib.request.urlopen(opt_ok) as r:
+                    self.assertEqual(r.status, 204)
+                    self.assertEqual(r.headers.get("Access-Control-Allow-Origin"), "capacitor://localhost")
+
+                opt_bad = urllib.request.Request(
+                    f"{base}/api/auth/login",
+                    headers={"Origin": "https://evil.example.com"},
+                    method="OPTIONS",
+                )
+                with urllib.request.urlopen(opt_bad) as r:
+                    self.assertEqual(r.status, 204)
+                    self.assertIsNone(r.headers.get("Access-Control-Allow-Origin"))
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()

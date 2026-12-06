@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>社会治理事件类型与上报助手</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261206-8">
+  <link rel="stylesheet" href="/static/styles.css?v=20261206-9">
 </head>
 <body>
   <section id="loginGate" class="login-gate hidden" aria-label="账号登录">
@@ -13,6 +13,21 @@
         <span class="eyebrow">基层智治报事件优化助手</span>
         <h1>请登录后使用</h1>
         <p class="subtitle">本系统已开启实名账号访问控制，请使用管理员分配的账号密码登录。</p>
+      </div>
+      <div id="appServerBox" class="app-server-box hidden">
+        <label class="field">
+          <span>连接服务器</span>
+          <select id="appServerSelect">
+            <option value="https://events.fyg456.bond">国内主站（events.fyg456.bond）</option>
+            <option value="https://events.leonfung.xyz">境外镜像（events.leonfung.xyz）</option>
+            <option value="http://116.62.147.4">国内备用 IP（116.62.147.4）</option>
+            <option value="__custom__">自定义服务器地址...</option>
+          </select>
+        </label>
+        <label id="appCustomServerWrap" class="field hidden">
+          <span>自定义服务器地址（含 http:// 或 https://）</span>
+          <input type="url" id="appCustomServerInput" placeholder="https://example.com" autocomplete="off">
+        </label>
       </div>
       <form id="loginForm" class="login-form">
         <label class="field">
@@ -29,6 +44,11 @@
         <div id="loginError" class="login-error hidden"></div>
         <button type="submit" id="loginSubmitBtn" class="btn-primary login-submit-btn">登录系统</button>
       </form>
+      <div id="appOfflineEntry" class="app-offline-entry hidden">
+        <div class="app-offline-divider"><span>或</span></div>
+        <button type="button" id="enterOfflineBtn" class="btn-secondary login-offline-btn">无网络 / 单机使用：进入离线检索模式</button>
+        <p class="app-offline-hint">离线模式使用内置（或最近联网缓存的）完整事件目录，无需账号登录即可本地打分推荐；联网且配置了个人 Key 时也可直连模型。</p>
+      </div>
       <p class="login-footnote">管理员可更新与重置共享事件知识库；网格员支持检索、AI 识图优化与个人模型配置。</p>
     </div>
   </section>
@@ -42,6 +62,11 @@
           <p class="subtitle">输入现场情况或发送照片，点击「检索优化」直接全库计算所有板块契合度并推荐前 3 个事件类型，同时生成可复制、可再优化的上报内容。</p>
         </div>
         <div class="header-controls">
+          <div id="appModeBar" class="app-mode-bar hidden">
+            <span id="appConnBadge" class="app-conn-badge">云端模式</span>
+            <button type="button" id="switchModeBtn" class="btn-pill btn-pill-subtle">切换离线</button>
+            <button type="button" id="switchServerBtn" class="btn-pill btn-pill-subtle">切换服务器</button>
+          </div>
           <div id="userBar" class="user-bar hidden">
             <span id="userRoleBadge" class="role-badge"></span>
             <button type="button" id="togglePasswordBtn" class="btn-pill btn-pill-subtle">修改密码</button>
@@ -395,6 +420,7 @@
   </div>
 
   <div id="toast" class="toast hidden">已复制到剪贴板</div>
-  <script src="/static/app.js?v=20261206-8"></script>
+  <script src="/static/offline-engine.js?v=20261206-9"></script>
+  <script src="/static/app.js?v=20261206-9"></script>
 </body>
 </html>

@@ -1,0 +1,25 @@
+{
+  "name": "event-type-finder-clients",
+  "version": "1.0.0",
+  "description": "社会治理事件类型与上报助手跨平台客户端（Windows / macOS / Android）",
+  "main": "desktop/main.js",
+  "author": "event-type-finder",
+  "license": "MIT",
+  "scripts": {
+    "prepare-web": "node scripts/prepare-web.mjs",
+    "test:offline": "node scripts/prepare-web.mjs && node scripts/test-offline-engine.mjs",
+    "desktop:start": "npm run prepare-web && electron .",
+    "desktop:build:mac": "npm run prepare-web && electron-builder --config desktop/electron-builder.yml --mac",
+    "desktop:build:win": "npm run prepare-web && electron-builder --config desktop/electron-builder.yml --win",
+    "android:sync": "npm run prepare-web && npx cap telemetry off && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0"
+  },
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  }
+}

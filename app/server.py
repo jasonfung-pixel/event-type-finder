@@ -8,6 +8,7 @@ import binascii
 import json
 import mimetypes
 import os
+import re
 import threading
 from functools import partial
 from http import HTTPStatus
@@ -22,6 +23,10 @@ from app.search import DEFAULT_CATALOG_PATH, SearchIndex, search_items
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
+ALLOWED_APP_ORIGIN_RE = re.compile(
+    r"^(?:https?://(?:localhost|127\.0\.0\.1)(?::\d+)?|capacitor://localhost|tauri://localhost|https?://tauri\.localhost)$",
+    re.IGNORECASE,
+)
 
 
 class EventFinderHandler(BaseHTTPRequestHandler):
@@ -55,6 +60,18 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         if os.environ.get("QUIET_LOGS") != "1":
             super().log_message(format, *args)
 
+    def _cors_headers(self) -> list[tuple[str, str]]:
+        origin = self.headers.get("Origin", "").strip()
+        if not origin or not ALLOWED_APP_ORIGIN_RE.match(origin):
+            return []
+        return [
+            ("Access-Control-Allow-Origin", origin),
+            ("Access-Control-Allow-Credentials", "true"),
+            ("Access-Control-Allow-Headers", "Content-Type, Authorization"),
+            ("Access-Control-Allow-Methods", "GET, POST, OPTIONS"),
+            ("Vary", "Origin"),
+        ]
+
     def _send_json(
         self,
         status: int,
@@ -66,12 +83,28 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in self._cors_headers():
+            self.send_header(key, value)
         for key, value in extra_headers or []:
             self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
 
+    def do_OPTIONS(self) -> None:
+        self.send_response(HTTPStatus.NO_CONTENT)
+        self.send_header("Content-Length", "0")
+        for key, value in self._cors_headers():
+            self.send_header(key, value)
+        self.send_header("Access-Control-Max-Age", "86400")
+        self.end_headers()
+
     def _current_user(self) -> dict | None:
+        auth_header = self.headers.get("Authorization", "").strip()
+        if auth_header.lower().startswith("bearer ") and self.auth_manager.enabled:
+            bearer_token = auth_header[7:].strip()
+            user = self.auth_manager.verify_session_token(bearer_token)
+            if user is not None:
+                return user
         return self.auth_manager.get_user_from_headers(self.headers.get("Cookie", ""))
 
     def _require_auth(self, required_role: str | None = None) -> dict | None:
@@ -356,9 +389,12 @@ class EventFinderHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "账号或密码错误"})
                 return
             token = self.auth_manager.create_session_token(user)
+            resp_payload = {"status": "ok", "user": user}
+            if bool(body.get("include_token")):
+                resp_payload["token"] = token
             self._send_json(
                 HTTPStatus.OK,
-                {"status": "ok", "user": user},
+                resp_payload,
                 extra_headers=[self._session_cookie_header(token, SESSION_TTL_SECONDS)],
             )
             return

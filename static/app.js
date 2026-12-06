@@ -802,7 +802,18 @@ function arrayBufferToBase64(buffer) {
 }
 
 async function refreshCatalogState() {
-  const healthResp = await fetch("/api/health");
+  updateAppModeUI();
+  let healthResp;
+  try {
+    healthResp = await fetch("/api/health");
+  } catch (err) {
+    if (isPackagedApp() && getAppMode() === "cloud") {
+      syncServerControlsFromStorage();
+      showLoginGate(`无法连接服务器（${getServerBaseUrl()}），可切换服务器或点下方进入离线检索模式`);
+      return;
+    }
+    throw err;
+  }
   const health = await healthResp.json();
   state.health = health;
   applyAuthState(health);
@@ -1267,9 +1278,189 @@ const authEls = {
   createUserStatus: document.getElementById("createUserStatus"),
   refreshUsersBtn: document.getElementById("refreshUsersBtn"),
   usersListBody: document.getElementById("usersListBody"),
+  appServerBox: document.getElementById("appServerBox"),
+  appServerSelect: document.getElementById("appServerSelect"),
+  appCustomServerWrap: document.getElementById("appCustomServerWrap"),
+  appCustomServerInput: document.getElementById("appCustomServerInput"),
+  appOfflineEntry: document.getElementById("appOfflineEntry"),
+  enterOfflineBtn: document.getElementById("enterOfflineBtn"),
+  appModeBar: document.getElementById("appModeBar"),
+  appConnBadge: document.getElementById("appConnBadge"),
+  switchModeBtn: document.getElementById("switchModeBtn"),
+  switchServerBtn: document.getElementById("switchServerBtn"),
 };
 
+const APP_MODE_KEY = "etf_app_mode_v1";
+const APP_SERVER_KEY = "etf_app_server_url_v1";
+const APP_TOKENS_KEY = "etf_app_tokens_v1";
+const APP_CACHED_CATALOG_KEY = "etf_cached_catalog_v1";
+const PRESET_SERVER_URLS = [
+  "https://events.fyg456.bond",
+  "https://events.leonfung.xyz",
+  "http://116.62.147.4",
+];
+
+function isPackagedApp() {
+  return Boolean(
+    window.ETF_NATIVE?.isApp ||
+      window.Capacitor?.isNativePlatform?.() ||
+      window.Capacitor ||
+      window.location.protocol === "file:" ||
+      new URLSearchParams(window.location.search).get("app") === "1"
+  );
+}
+
+function getAppMode() {
+  if (!isPackagedApp()) return "cloud";
+  try {
+    return localStorage.getItem(APP_MODE_KEY) === "offline" ? "offline" : "cloud";
+  } catch {
+    return "cloud";
+  }
+}
+
+function setAppMode(mode) {
+  try {
+    localStorage.setItem(APP_MODE_KEY, mode === "offline" ? "offline" : "cloud");
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function normalizeServerUrl(raw) {
+  const cleaned = String(raw || "").trim().replace(/\/+$/, "");
+  if (/^https?:\/\/[^/\s]+/i.test(cleaned)) {
+    return cleaned;
+  }
+  return "https://events.fyg456.bond";
+}
+
+function getServerBaseUrl() {
+  if (!isPackagedApp()) return "";
+  try {
+    return normalizeServerUrl(localStorage.getItem(APP_SERVER_KEY) || PRESET_SERVER_URLS[0]);
+  } catch {
+    return PRESET_SERVER_URLS[0];
+  }
+}
+
+function saveServerBaseUrl(url) {
+  const norm = normalizeServerUrl(url);
+  try {
+    localStorage.setItem(APP_SERVER_KEY, norm);
+  } catch {
+    // ignore
+  }
+  return norm;
+}
+
+function readTokenMap() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(APP_TOKENS_KEY) || "{}");
+    return raw && typeof raw === "object" ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+function getSavedToken(baseUrl) {
+  return readTokenMap()[baseUrl] || "";
+}
+
+function saveTokenForServer(baseUrl, token) {
+  if (!baseUrl || !token) return;
+  try {
+    const map = readTokenMap();
+    map[baseUrl] = token;
+    localStorage.setItem(APP_TOKENS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function clearTokenForServer(baseUrl) {
+  if (!baseUrl) return;
+  try {
+    const map = readTokenMap();
+    delete map[baseUrl];
+    localStorage.setItem(APP_TOKENS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function cacheCatalogSnapshot(catalog) {
+  if (!catalog || !Array.isArray(catalog.items) || !catalog.items.length) return;
+  try {
+    localStorage.setItem(
+      APP_CACHED_CATALOG_KEY,
+      JSON.stringify({ savedAt: Date.now(), catalog })
+    );
+  } catch {
+    // ignore quota issues
+  }
+}
+
+async function getOfflineCatalog() {
+  try {
+    const cached = JSON.parse(localStorage.getItem(APP_CACHED_CATALOG_KEY) || "null");
+    if (cached?.catalog?.items?.length) {
+      return { catalog: cached.catalog, fromCache: true };
+    }
+  } catch {
+    // ignore
+  }
+  if (window.ETF_BUNDLED_CATALOG?.items?.length) {
+    return { catalog: window.ETF_BUNDLED_CATALOG, fromCache: false };
+  }
+  const resp = await nativeFetch("./catalog.json");
+  if (resp.ok) {
+    const data = await resp.json();
+    window.ETF_BUNDLED_CATALOG = data;
+    return { catalog: data, fromCache: false };
+  }
+  throw new Error("未找到离线事件目录数据");
+}
+
+function syncServerControlsFromStorage() {
+  const packaged = isPackagedApp();
+  if (authEls.appServerBox) authEls.appServerBox.classList.toggle("hidden", !packaged);
+  if (authEls.appOfflineEntry) authEls.appOfflineEntry.classList.toggle("hidden", !packaged);
+  if (!packaged || !authEls.appServerSelect) return;
+
+  const saved = getServerBaseUrl();
+  if (PRESET_SERVER_URLS.includes(saved)) {
+    authEls.appServerSelect.value = saved;
+    if (authEls.appCustomServerWrap) authEls.appCustomServerWrap.classList.add("hidden");
+  } else {
+    authEls.appServerSelect.value = "__custom__";
+    if (authEls.appCustomServerWrap) authEls.appCustomServerWrap.classList.remove("hidden");
+    if (authEls.appCustomServerInput) authEls.appCustomServerInput.value = saved;
+  }
+}
+
+function updateAppModeUI() {
+  const packaged = isPackagedApp();
+  if (authEls.appModeBar) authEls.appModeBar.classList.toggle("hidden", !packaged);
+  if (!packaged) return;
+
+  const isOffline = getAppMode() === "offline";
+  const base = getServerBaseUrl();
+  const hostLabel = base.replace(/^https?:\/\//i, "");
+  if (authEls.appConnBadge) {
+    authEls.appConnBadge.textContent = isOffline ? "离线单机模式" : `云端：${hostLabel}`;
+    authEls.appConnBadge.className = `app-conn-badge ${isOffline ? "is-offline" : ""}`;
+  }
+  if (authEls.switchModeBtn) {
+    authEls.switchModeBtn.textContent = isOffline ? "切回云端" : "切离线查库";
+  }
+  if (authEls.switchServerBtn) {
+    authEls.switchServerBtn.classList.toggle("hidden", isOffline);
+  }
+}
+
 function showLoginGate(errorMsg = "") {
+  syncServerControlsFromStorage();
   if (authEls.appShell) authEls.appShell.classList.add("hidden");
   if (authEls.loginGate) authEls.loginGate.classList.remove("hidden");
   if (authEls.loginError) {
@@ -1323,29 +1514,217 @@ function applyAuthState(health) {
       toggleHeaderDrawer("none");
     }
   } else {
-    els.toggleKbBtn.classList.remove("hidden");
+    const isOfflineApp = isPackagedApp() && getAppMode() === "offline";
+    els.toggleKbBtn.classList.toggle("hidden", isOfflineApp);
     if (authEls.toggleUsersBtn) authEls.toggleUsersBtn.classList.add("hidden");
+    if (isOfflineApp && !els.kbPanel.classList.contains("hidden")) {
+      toggleHeaderDrawer("none");
+    }
   }
+  updateAppModeUI();
 }
 
 const nativeFetch = window.fetch.bind(window);
+
+function jsonResponse(payload, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+async function handleOfflineApiRequest(url, initOpts = {}) {
+  const engine = window.ETFOfflineEngine;
+  if (!engine) {
+    return jsonResponse({ error: "离线检索模块未加载" }, 500);
+  }
+  const { catalog, fromCache } = await getOfflineCatalog();
+  const [route, rawQuery = ""] = url.split("?");
+  let body = {};
+  if (initOpts?.body && typeof initOpts.body === "string") {
+    try {
+      body = JSON.parse(initOpts.body);
+    } catch {
+      body = {};
+    }
+  }
+
+  if (route === "/api/health") {
+    const mc = state.modelConfig;
+    const customText = Boolean(mc.text.api_key);
+    const customVision = mc.visionSameAsText ? customText : Boolean(mc.vision.api_key);
+    const baseSource = catalog.source || "2024年事件类型库";
+    return jsonResponse({
+      status: "ok",
+      auth_required: false,
+      authenticated: true,
+      user: null,
+      catalog_title: catalog.title || "",
+      catalog_source: `${baseSource}${fromCache ? "（已缓存云端库）" : "（离线内置）"}`,
+      total_items: catalog.items.length,
+      l1_count: (catalog.l1_categories || []).length,
+      has_backup: false,
+      llm_enabled: customText,
+      llm_model: customText ? mc.text.model || "deepseek-flash" : "",
+      vision_enabled: customVision,
+      vision_model: customVision ? (mc.visionSameAsText ? mc.text.model : mc.vision.model) || "gpt-4o-mini" : "",
+      offline_mode: true,
+    });
+  }
+
+  if (route === "/api/catalog") {
+    return jsonResponse(catalog);
+  }
+
+  if (route === "/api/search") {
+    const qs = new URLSearchParams(rawQuery);
+    const q = qs.get("q") || "";
+    const sector = qs.get("sector") || "";
+    const l1 = qs.get("l1") || "";
+    const limit = Math.max(1, Math.min(100, parseInt(qs.get("limit") || "30", 10) || 30));
+    const results = engine.searchItems(catalog, q, { sector, l1, limit });
+    return jsonResponse({ query: q, count: results.length, results });
+  }
+
+  if (route === "/api/classify") {
+    return jsonResponse(await engine.classifyOffline(catalog, body));
+  }
+
+  if (route === "/api/optimize") {
+    return jsonResponse(await engine.optimizeOffline(catalog, body));
+  }
+
+  if (route === "/api/model-test") {
+    return jsonResponse(await engine.testModelConnection(body.role || "text", body.config));
+  }
+
+  return jsonResponse({ error: "离线模式暂不支持该云端操作，请切回云端模式。" }, 400);
+}
+
+async function performCloudFetch(apiPath, initOpts = {}) {
+  const packaged = isPackagedApp();
+  const base = getServerBaseUrl();
+  const targetUrl = packaged ? `${base}${apiPath}` : apiPath;
+  const headers = { ...(initOpts.headers || {}) };
+  if (packaged) {
+    const token = getSavedToken(base);
+    if (token && !headers.Authorization) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  if (packaged && typeof window.ETF_NATIVE?.httpRequest === "function") {
+    const nativeRes = await window.ETF_NATIVE.httpRequest({
+      url: targetUrl,
+      method: initOpts.method || "GET",
+      headers,
+      body: typeof initOpts.body === "string" ? initOpts.body : undefined,
+      timeoutMs: 45000,
+    });
+    return new Response(nativeRes.text, {
+      status: nativeRes.status,
+      headers: nativeRes.headers || { "Content-Type": "application/json; charset=utf-8" },
+    });
+  }
+
+  return nativeFetch(targetUrl, { ...initOpts, headers });
+}
+
 window.fetch = async function wrappedAuthFetch(input, initOpts) {
-  const resp = await nativeFetch(input, initOpts);
   const url = typeof input === "string" ? input : input?.url || "";
-  if (resp.status === 401 && url.startsWith("/api/") && !url.startsWith("/api/auth/login")) {
+  if (!url.startsWith("/api/")) {
+    return nativeFetch(input, initOpts);
+  }
+  if (isPackagedApp() && getAppMode() === "offline") {
+    return handleOfflineApiRequest(url, initOpts);
+  }
+
+  let resp;
+  try {
+    resp = await performCloudFetch(url, initOpts);
+  } catch (err) {
+    if (isPackagedApp() && url !== "/api/health") {
+      showToast("网络连接失败，可点顶部「切离线查库」继续使用");
+    }
+    throw err;
+  }
+
+  if (resp.ok && url === "/api/catalog" && isPackagedApp()) {
+    try {
+      const catJson = await resp.clone().json();
+      cacheCatalogSnapshot(catJson);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (resp.status === 401 && !url.startsWith("/api/auth/login")) {
+    let isAuthRequired = !url.startsWith("/api/auth/");
     try {
       const cloned = await resp.clone().json();
-      if (cloned?.code === "AUTH_REQUIRED") {
-        showLoginGate("登录状态已过期，请重新登录");
-      }
+      if (cloned?.code === "AUTH_REQUIRED") isAuthRequired = true;
     } catch {
-      if (!url.startsWith("/api/auth/")) {
-        showLoginGate("请先登录后再操作");
-      }
+      // keep default
+    }
+    if (isAuthRequired) {
+      if (isPackagedApp()) clearTokenForServer(getServerBaseUrl());
+      showLoginGate("登录状态已过期，请重新登录");
     }
   }
   return resp;
 };
+
+function readSelectedServerInput() {
+  if (!authEls.appServerSelect) return getServerBaseUrl();
+  const choice = authEls.appServerSelect.value;
+  if (choice === "__custom__") {
+    const raw = (authEls.appCustomServerInput?.value || "").trim();
+    if (!/^https?:\/\/[^/\s]+/i.test(raw)) {
+      throw new Error("请输入以 http:// 或 https:// 开头的有效服务器地址");
+    }
+    return raw.replace(/\/+$/, "");
+  }
+  return choice;
+}
+
+if (authEls.appServerSelect) {
+  authEls.appServerSelect.addEventListener("change", () => {
+    const isCustom = authEls.appServerSelect.value === "__custom__";
+    if (authEls.appCustomServerWrap) {
+      authEls.appCustomServerWrap.classList.toggle("hidden", !isCustom);
+    }
+    if (isCustom && authEls.appCustomServerInput) {
+      authEls.appCustomServerInput.focus();
+    }
+  });
+}
+
+if (authEls.enterOfflineBtn) {
+  authEls.enterOfflineBtn.addEventListener("click", async () => {
+    setAppMode("offline");
+    if (authEls.loginError) authEls.loginError.classList.add("hidden");
+    await refreshCatalogState();
+    showToast("已进入离线单机模式，可直接使用内置目录");
+  });
+}
+
+if (authEls.switchModeBtn) {
+  authEls.switchModeBtn.addEventListener("click", async () => {
+    const nextMode = getAppMode() === "offline" ? "cloud" : "offline";
+    setAppMode(nextMode);
+    toggleHeaderDrawer("none");
+    await refreshCatalogState();
+    showToast(nextMode === "offline" ? "已切换到离线检索模式" : "已切回云端模式");
+  });
+}
+
+if (authEls.switchServerBtn) {
+  authEls.switchServerBtn.addEventListener("click", () => {
+    toggleHeaderDrawer("none");
+    syncServerControlsFromStorage();
+    showLoginGate("");
+  });
+}
 
 if (authEls.loginForm) {
   authEls.loginForm.addEventListener("submit", async (e) => {
@@ -1361,22 +1740,34 @@ if (authEls.loginForm) {
       authEls.loginSubmitBtn.textContent = "登录中...";
     }
     try {
-      const resp = await nativeFetch("/api/auth/login", {
+      if (isPackagedApp()) {
+        const chosenUrl = readSelectedServerInput();
+        saveServerBaseUrl(chosenUrl);
+        setAppMode("cloud");
+      }
+      const resp = await performCloudFetch("/api/auth/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username, password }),
+        body: JSON.stringify({
+          username,
+          password,
+          include_token: isPackagedApp(),
+        }),
       });
       const data = await resp.json();
       if (!resp.ok) {
         showLoginGate(data.error || "账号或密码错误");
         return;
       }
+      if (isPackagedApp() && data.token) {
+        saveTokenForServer(getServerBaseUrl(), data.token);
+      }
       if (authEls.loginPasswordInput) authEls.loginPasswordInput.value = "";
       if (authEls.loginError) authEls.loginError.classList.add("hidden");
       await refreshCatalogState();
       showToast(`欢迎回来，${data.user?.display_name || data.user?.username || ""}`);
     } catch (err) {
-      showLoginGate("登录请求失败，请检查网络连接");
+      showLoginGate(err?.message?.includes("http") ? err.message : "连接服务器失败，请检查网络或切换离线模式");
       console.error(err);
     } finally {
       if (authEls.loginSubmitBtn) {
@@ -1398,10 +1789,11 @@ if (authEls.closePasswordBtn) {
 if (authEls.logoutBtn) {
   authEls.logoutBtn.addEventListener("click", async () => {
     try {
-      await nativeFetch("/api/auth/logout", { method: "POST" });
+      await performCloudFetch("/api/auth/logout", { method: "POST" });
     } catch (err) {
       console.error(err);
     }
+    if (isPackagedApp()) clearTokenForServer(getServerBaseUrl());
     state.user = null;
     toggleHeaderDrawer("none");
     showLoginGate("");

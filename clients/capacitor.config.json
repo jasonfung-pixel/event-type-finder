@@ -1,0 +1,16 @@
+{
+  "appId": "bond.fyg456.eventfinder",
+  "appName": "事件上报助手",
+  "webDir": "dist-web",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": true
+    }
+  },
+  "android": {
+    "allowMixedContent": true
+  }
+}
