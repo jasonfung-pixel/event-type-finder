@@ -1,6 +1,9 @@
 """Unit and HTTP integration tests for the governance event-type lookup service."""
 
+from __future__ import annotations
+
 import base64
+import http.cookiejar
 import io
 import json
 import os
@@ -15,6 +18,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
+from app.auth import AuthManager, hash_password, verify_password
 from app.catalog_manager import _extract_pdf_content, apply_catalog_upload
 from app.llm import (
     LLMConfig,
@@ -568,7 +572,12 @@ class HTTPServerTests(unittest.TestCase):
         cls.temp_dir = tempfile.TemporaryDirectory()
         cls.temp_catalog_path = Path(cls.temp_dir.name) / "catalog.json"
         shutil.copy2(CATALOG_PATH, cls.temp_catalog_path)
-        cls.server = create_server(host="127.0.0.1", port=0, catalog_path=cls.temp_catalog_path)
+        cls.server = create_server(
+            host="127.0.0.1",
+            port=0,
+            catalog_path=cls.temp_catalog_path,
+            users_path=Path(cls.temp_dir.name) / "no_users.json",
+        )
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -719,6 +728,211 @@ class HTTPServerTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as ctx:
             urllib.request.urlopen(url)
         self.assertIn(ctx.exception.code, (403, 404))
+
+
+class AuthAndRBACTests(unittest.TestCase):
+    """Authentication, session cookie, rate limit, and RBAC permission tests."""
+
+    def test_password_hash_and_auth_manager_rate_limit(self) -> None:
+        encoded = hash_password("StrongPass!1")
+        self.assertTrue(verify_password("StrongPass!1", encoded))
+        self.assertFalse(verify_password("WrongPass", encoded))
+
+        with tempfile.TemporaryDirectory() as td:
+            users_path = Path(td) / "users.json"
+            secret_path = Path(td) / ".auth_secret"
+            manager = AuthManager.from_paths(users_path, secret_path)
+            self.assertFalse(manager.enabled)
+            manager.set_user("admin_u", "admin", "Admin@123", "测试管理员")
+            manager.set_user("grid_u", "grid", "Grid@123", "测试网格员")
+            self.assertTrue(manager.enabled)
+
+            token = manager.create_session_token(manager.authenticate("admin_u", "Admin@123", client_ip="10.0.0.1"))
+            self.assertIsNotNone(manager.verify_session_token(token))
+            self.assertIsNone(manager.verify_session_token(token + "tamper"))
+
+            for _ in range(10):
+                self.assertIsNone(manager.authenticate("grid_u", "bad-pw", client_ip="10.0.0.2"))
+            with self.assertRaises(PermissionError):
+                manager.authenticate("grid_u", "Grid@123", client_ip="10.0.0.2")
+            self.assertIsNotNone(manager.authenticate("grid_u", "Grid@123", client_ip="10.0.0.3"))
+
+    def test_http_auth_rbac_and_password_change(self) -> None:
+        os.environ["QUIET_LOGS"] = "1"
+        for k in ("LLM_API_KEY", "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "VISION_API_KEY", "VISION_MODEL"):
+            os.environ.pop(k, None)
+
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            temp_catalog_path = td_path / "catalog.json"
+            users_path = td_path / "users.json"
+            shutil.copy2(CATALOG_PATH, temp_catalog_path)
+
+            manager = AuthManager.from_paths(users_path, td_path / ".auth_secret")
+            manager.set_user("admin1", "admin", "AdminPass99!", "管理员一号")
+            manager.set_user("grid1", "grid", "GridPass88!", "网格员一号")
+
+            server = create_server(
+                host="127.0.0.1",
+                port=0,
+                catalog_path=temp_catalog_path,
+                users_path=users_path,
+            )
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+
+            def make_opener() -> urllib.request.OpenerDirector:
+                cj = http.cookiejar.CookieJar()
+                return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+            def req_json(
+                opener: urllib.request.OpenerDirector,
+                path: str,
+                payload: dict | None = None,
+                method: str | None = None,
+            ) -> tuple[int, dict]:
+                data = None if payload is None else json.dumps(payload).encode("utf-8")
+                headers = {"Content-Type": "application/json"} if data is not None else {}
+                req = urllib.request.Request(
+                    f"{base}{path}",
+                    data=data,
+                    headers=headers,
+                    method=method or ("POST" if data is not None else "GET"),
+                )
+                try:
+                    with opener.open(req) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
+
+            try:
+                anon = make_opener()
+                with anon.open(f"{base}/") as resp:
+                    html = resp.read().decode("utf-8")
+                    self.assertIn("loginGate", html)
+
+                status, health = req_json(anon, "/api/health")
+                self.assertEqual(status, 200)
+                self.assertTrue(health["auth_required"])
+                self.assertFalse(health["authenticated"])
+                self.assertNotIn("total_items", health)
+                self.assertNotIn("llm_enabled", health)
+
+                for path, payload in (
+                    ("/api/catalog", None),
+                    (f"/api/search?q={urllib.parse.quote('路灯')}", None),
+                    ("/api/classify", {"query": "欠薪"}),
+                    ("/api/catalog/upload", {"filename": "x.csv", "content_base64": ""}),
+                ):
+                    code, body = req_json(anon, path, payload)
+                    self.assertEqual(code, 401, path)
+                    self.assertEqual(body.get("code"), "AUTH_REQUIRED")
+
+                grid = make_opener()
+                code, bad = req_json(grid, "/api/auth/login", {"username": "grid1", "password": "wrong"})
+                self.assertEqual(code, 401)
+                self.assertIn("error", bad)
+
+                code, login_res = req_json(
+                    grid,
+                    "/api/auth/login",
+                    {"username": "grid1", "password": "GridPass88!"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(login_res["user"]["role"], "grid")
+
+                code, grid_health = req_json(grid, "/api/health")
+                self.assertEqual(code, 200)
+                self.assertTrue(grid_health["authenticated"])
+                self.assertGreaterEqual(grid_health["total_items"], 414)
+
+                code, search_res = req_json(grid, f"/api/search?q={urllib.parse.quote('欠薪')}&limit=5")
+                self.assertEqual(code, 200)
+                self.assertGreater(len(search_res["results"]), 0)
+
+                code, cls_res = req_json(grid, "/api/classify", {"query": "老板拖欠工人薪资"})
+                self.assertEqual(code, 200)
+                self.assertTrue(cls_res["optimized_description"])
+
+                csv_b64 = base64.b64encode(
+                    "板块,一级代码,一级标签,二级标签,备注\n公共服务,30,社区服务,测试扩建,备注\n".encode("utf-8")
+                ).decode("ascii")
+                code, up_err = req_json(
+                    grid,
+                    "/api/catalog/upload",
+                    {"filename": "append.csv", "content_base64": csv_b64, "mode": "merge"},
+                )
+                self.assertEqual(code, 403)
+                self.assertEqual(up_err.get("code"), "FORBIDDEN")
+
+                code, reset_err = req_json(grid, "/api/catalog/reset", {})
+                self.assertEqual(code, 403)
+
+                admin = make_opener()
+                code, admin_login = req_json(
+                    admin,
+                    "/api/auth/login",
+                    {"username": "admin1", "password": "AdminPass99!"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(admin_login["user"]["role"], "admin")
+
+                code, up_ok = req_json(
+                    admin,
+                    "/api/catalog/upload",
+                    {"filename": "append.csv", "content_base64": csv_b64, "mode": "merge"},
+                )
+                self.assertEqual(code, 200)
+                self.assertEqual(up_ok["total_items"], 415)
+
+                code, reset_ok = req_json(admin, "/api/catalog/reset", {})
+                self.assertEqual(code, 200)
+                self.assertEqual(reset_ok["total_items"], 414)
+
+                code, _ = req_json(
+                    grid,
+                    "/api/auth/change-password",
+                    {"old_password": "wrong", "new_password": "NewGridPass77!"},
+                )
+                self.assertEqual(code, 403)
+
+                code, _ = req_json(
+                    grid,
+                    "/api/auth/change-password",
+                    {"old_password": "GridPass88!", "new_password": "123"},
+                )
+                self.assertEqual(code, 400)
+
+                code, chg_ok = req_json(
+                    grid,
+                    "/api/auth/change-password",
+                    {"old_password": "GridPass88!", "new_password": "NewGridPass77!"},
+                )
+                self.assertEqual(code, 200)
+
+                code, _ = req_json(grid, "/api/auth/logout", {})
+                self.assertEqual(code, 200)
+                code, _ = req_json(grid, f"/api/search?q={urllib.parse.quote('欠薪')}", None)
+                self.assertEqual(code, 401)
+
+                grid_new = make_opener()
+                code, _ = req_json(
+                    grid_new,
+                    "/api/auth/login",
+                    {"username": "grid1", "password": "GridPass88!"},
+                )
+                self.assertEqual(code, 401)
+                code, _ = req_json(
+                    grid_new,
+                    "/api/auth/login",
+                    {"username": "grid1", "password": "NewGridPass77!"},
+                )
+                self.assertEqual(code, 200)
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

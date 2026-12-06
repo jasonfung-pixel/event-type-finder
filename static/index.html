@@ -4,10 +4,36 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>社会治理事件类型与上报助手</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261206-6">
+  <link rel="stylesheet" href="/static/styles.css?v=20261206-7">
 </head>
 <body>
-  <div class="page-shell">
+  <section id="loginGate" class="login-gate hidden" aria-label="账号登录">
+    <div class="login-card">
+      <div class="login-header">
+        <span class="eyebrow">基层智治报事件优化助手</span>
+        <h1>请登录后使用</h1>
+        <p class="subtitle">本系统已开启实名账号访问控制，请使用管理员分配的账号密码登录。</p>
+      </div>
+      <form id="loginForm" class="login-form">
+        <label class="field">
+          <span>账号</span>
+          <input type="text" id="loginUsernameInput" name="username" autocomplete="username" placeholder="请输入账号" required>
+        </label>
+        <label class="field">
+          <span>密码</span>
+          <div class="key-input-wrap">
+            <input type="password" id="loginPasswordInput" name="password" autocomplete="current-password" placeholder="请输入密码" required>
+            <button type="button" class="btn-ghost btn-xs toggle-vis-btn" data-target="loginPasswordInput">显示</button>
+          </div>
+        </label>
+        <div id="loginError" class="login-error hidden"></div>
+        <button type="submit" id="loginSubmitBtn" class="btn-primary login-submit-btn">登录系统</button>
+      </form>
+      <p class="login-footnote">管理员可更新与重置共享事件知识库；网格员支持检索、AI 识图优化与个人模型配置。</p>
+    </div>
+  </section>
+
+  <div id="appShell" class="page-shell hidden">
     <header class="hero">
       <div class="hero-top">
         <div>
@@ -16,6 +42,11 @@
           <p class="subtitle">输入现场情况或发送照片，点击「检索优化」直接全库计算所有板块契合度并推荐前 3 个事件类型，同时生成可复制、可再优化的上报内容。</p>
         </div>
         <div class="header-controls">
+          <div id="userBar" class="user-bar hidden">
+            <span id="userRoleBadge" class="role-badge"></span>
+            <button type="button" id="togglePasswordBtn" class="btn-pill btn-pill-subtle">修改密码</button>
+            <button type="button" id="logoutBtn" class="btn-pill btn-pill-subtle">退出登录</button>
+          </div>
           <div id="modeBadge" class="mode-badge">正在检测服务状态...</div>
           <div class="header-btns">
             <button type="button" id="toggleModelBtn" class="btn-pill">模型配置</button>
@@ -23,6 +54,36 @@
           </div>
         </div>
       </div>
+
+      <section id="passwordPanel" class="drawer-panel hidden">
+        <div class="drawer-head">
+          <div>
+            <h3>修改当前账号密码</h3>
+            <p class="drawer-sub">新密码至少 6 位，修改成功后当前登录会话继续有效。</p>
+          </div>
+          <button type="button" id="closePasswordBtn" class="btn-ghost btn-sm">收起</button>
+        </div>
+        <form id="passwordForm" class="password-form">
+          <div class="model-grid password-grid">
+            <label class="field">
+              <span>当前密码</span>
+              <input type="password" id="oldPasswordInput" autocomplete="current-password" placeholder="请输入当前密码" required>
+            </label>
+            <label class="field">
+              <span>新密码（至少 6 位）</span>
+              <input type="password" id="newPasswordInput" autocomplete="new-password" placeholder="请输入新密码" minlength="6" required>
+            </label>
+            <label class="field">
+              <span>确认新密码</span>
+              <input type="password" id="confirmPasswordInput" autocomplete="new-password" placeholder="再次输入新密码" minlength="6" required>
+            </label>
+          </div>
+          <div class="drawer-actions">
+            <button type="submit" id="savePasswordBtn" class="btn-primary btn-sm">确认修改密码</button>
+            <span id="passwordStatus" class="status-text"></span>
+          </div>
+        </form>
+      </section>
 
       <section id="modelPanel" class="drawer-panel hidden">
         <div class="drawer-head">
@@ -283,6 +344,6 @@
   </div>
 
   <div id="toast" class="toast hidden">已复制到剪贴板</div>
-  <script src="/static/app.js?v=20261206-6"></script>
+  <script src="/static/app.js?v=20261206-7"></script>
 </body>
 </html>

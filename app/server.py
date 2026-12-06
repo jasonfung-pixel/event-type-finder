@@ -15,6 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from app.auth import DEFAULT_SECRET_PATH, SESSION_COOKIE_NAME, SESSION_TTL_SECONDS, AuthManager
 from app.catalog_manager import apply_catalog_upload, save_catalog_atomic
 from app.llm import LLMConfig, classify_event, optimize_event_description, test_model_connection
 from app.search import DEFAULT_CATALOG_PATH, SearchIndex, search_items
@@ -35,6 +36,7 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         catalog_path: Path,
         default_catalog_path: Path,
         catalog_lock: threading.Lock,
+        auth_manager: AuthManager,
         llm_config: LLMConfig,
         vision_config: LLMConfig,
         **kwargs,
@@ -43,6 +45,7 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         self.catalog_path = catalog_path
         self.default_catalog_path = default_catalog_path
         self.catalog_lock = catalog_lock
+        self.auth_manager = auth_manager
         self.llm_config = llm_config
         self.vision_config = vision_config
         super().__init__(*args, **kwargs)
@@ -52,14 +55,53 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         if os.environ.get("QUIET_LOGS") != "1":
             super().log_message(format, *args)
 
-    def _send_json(self, status: int, payload: dict) -> None:
+    def _send_json(
+        self,
+        status: int,
+        payload: dict,
+        extra_headers: list[tuple[str, str]] | None = None,
+    ) -> None:
         raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        for key, value in extra_headers or []:
+            self.send_header(key, value)
         self.end_headers()
         self.wfile.write(raw)
+
+    def _current_user(self) -> dict | None:
+        return self.auth_manager.get_user_from_headers(self.headers.get("Cookie", ""))
+
+    def _require_auth(self, required_role: str | None = None) -> dict | None:
+        if not self.auth_manager.enabled:
+            return {"username": "anonymous", "display_name": "访客", "role": "admin"}
+        user = self._current_user()
+        if user is None:
+            self._send_json(
+                HTTPStatus.UNAUTHORIZED,
+                {"error": "请先登录后再使用", "code": "AUTH_REQUIRED"},
+            )
+            return None
+        if required_role and user["role"] != required_role:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"error": "权限不足，仅管理员可执行此操作", "code": "FORBIDDEN"},
+            )
+            return None
+        return user
+
+    def _session_cookie_header(self, token: str, max_age: int) -> tuple[str, str]:
+        secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
+        return (
+            "Set-Cookie",
+            f"{SESSION_COOKIE_NAME}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}",
+        )
+
+    def _client_ip(self) -> str:
+        forwarded = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        return forwarded or self.client_address[0]
 
     def _send_file(self, path: Path) -> None:
         if not path.is_file():
@@ -92,12 +134,40 @@ class EventFinderHandler(BaseHTTPRequestHandler):
             self._send_file(target)
             return
 
+        if route == "/api/auth/me":
+            user = self._current_user()
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "auth_required": self.auth_manager.enabled,
+                    "authenticated": bool(user) if self.auth_manager.enabled else True,
+                    "user": user,
+                },
+            )
+            return
+
         if route == "/api/health":
+            auth_required = self.auth_manager.enabled
+            user = self._current_user()
+            if auth_required and not user:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "status": "ok",
+                        "auth_required": True,
+                        "authenticated": False,
+                        "user": None,
+                    },
+                )
+                return
             catalog, _, _ = self.index.snapshot()
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "status": "ok",
+                    "auth_required": auth_required,
+                    "authenticated": True,
+                    "user": user,
                     "catalog_title": catalog.get("title", ""),
                     "catalog_source": catalog.get("source", ""),
                     "total_items": catalog["total_items"],
@@ -112,11 +182,15 @@ class EventFinderHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/api/catalog":
+            if self._require_auth() is None:
+                return
             catalog, _, _ = self.index.snapshot()
             self._send_json(HTTPStatus.OK, catalog)
             return
 
         if route == "/api/search":
+            if self._require_auth() is None:
+                return
             q = qs.get("q", [""])[0]
             sector = qs.get("sector", [""])[0]
             l1_code = qs.get("l1", [""])[0]
@@ -235,6 +309,9 @@ class EventFinderHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         parsed = urlparse(self.path)
         valid_routes = (
+            "/api/auth/login",
+            "/api/auth/logout",
+            "/api/auth/change-password",
             "/api/classify",
             "/api/optimize",
             "/api/model-test",
@@ -249,12 +326,72 @@ class EventFinderHandler(BaseHTTPRequestHandler):
         if body is None:
             return
 
+        if parsed.path == "/api/auth/login":
+            if not self.auth_manager.enabled:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"status": "ok", "user": {"username": "anonymous", "display_name": "访客", "role": "admin"}},
+                )
+                return
+            username = str(body.get("username", "")).strip()
+            password = str(body.get("password", ""))
+            try:
+                user = self.auth_manager.authenticate(username, password, client_ip=self._client_ip())
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.TOO_MANY_REQUESTS, {"error": str(exc)})
+                return
+            if user is None:
+                self._send_json(HTTPStatus.UNAUTHORIZED, {"error": "账号或密码错误"})
+                return
+            token = self.auth_manager.create_session_token(user)
+            self._send_json(
+                HTTPStatus.OK,
+                {"status": "ok", "user": user},
+                extra_headers=[self._session_cookie_header(token, SESSION_TTL_SECONDS)],
+            )
+            return
+
+        if parsed.path == "/api/auth/logout":
+            self._send_json(
+                HTTPStatus.OK,
+                {"status": "ok"},
+                extra_headers=[self._session_cookie_header("", 0)],
+            )
+            return
+
+        if parsed.path == "/api/auth/change-password":
+            user = self._require_auth()
+            if user is None:
+                return
+            if not self.auth_manager.enabled:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "当前未启用账号认证模式"})
+                return
+            old_pw = str(body.get("old_password", ""))
+            new_pw = str(body.get("new_password", ""))
+            try:
+                self.auth_manager.change_password(user["username"], old_pw, new_pw)
+            except PermissionError as exc:
+                self._send_json(HTTPStatus.FORBIDDEN, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"status": "ok", "message": "密码已修改成功"})
+            return
+
         if parsed.path == "/api/catalog/upload":
+            if self._require_auth(required_role="admin") is None:
+                return
             self._handle_catalog_upload(body)
             return
 
         if parsed.path == "/api/catalog/reset":
+            if self._require_auth(required_role="admin") is None:
+                return
             self._handle_catalog_reset()
+            return
+
+        if self._require_auth() is None:
             return
 
         if parsed.path == "/api/model-test":
@@ -323,11 +460,14 @@ def create_server(
     host: str = "0.0.0.0",
     port: int = 8080,
     catalog_path: Path | None = None,
+    users_path: Path | None = None,
 ) -> ThreadingHTTPServer:
     """Create a configured ThreadingHTTPServer instance."""
     resolved_catalog = catalog_path or DEFAULT_CATALOG_PATH
     default_catalog = resolved_catalog.with_name(f"{resolved_catalog.stem}.default{resolved_catalog.suffix}")
+    secret_path = (users_path.parent / ".auth_secret") if users_path else DEFAULT_SECRET_PATH
     index = SearchIndex.from_file(resolved_catalog)
+    auth_manager = AuthManager.from_paths(users_path=users_path, secret_path=secret_path)
     llm_config = LLMConfig.from_env()
     vision_config = LLMConfig.vision_from_env()
     handler = partial(
@@ -336,6 +476,7 @@ def create_server(
         catalog_path=resolved_catalog,
         default_catalog_path=default_catalog,
         catalog_lock=threading.Lock(),
+        auth_manager=auth_manager,
         llm_config=llm_config,
         vision_config=vision_config,
     )

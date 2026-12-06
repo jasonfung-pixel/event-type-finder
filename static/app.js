@@ -802,12 +802,17 @@ function arrayBufferToBase64(buffer) {
 }
 
 async function refreshCatalogState() {
-  const [healthResp, catalogResp] = await Promise.all([
-    fetch("/api/health"),
-    fetch("/api/catalog"),
-  ]);
+  const healthResp = await fetch("/api/health");
   const health = await healthResp.json();
   state.health = health;
+  applyAuthState(health);
+  if (health.auth_required && !health.authenticated) {
+    return;
+  }
+  const catalogResp = await fetch("/api/catalog");
+  if (!catalogResp.ok) {
+    return;
+  }
   state.catalog = await catalogResp.json();
   state.libSector = "";
   state.libL1 = "";
@@ -923,10 +928,17 @@ els.copyReportWithTagBtn.addEventListener("click", () => {
 function toggleHeaderDrawer(targetPanel) {
   const showModel = targetPanel === "model" && els.modelPanel.classList.contains("hidden");
   const showKb = targetPanel === "kb" && els.kbPanel.classList.contains("hidden");
+  const passwordPanel = document.getElementById("passwordPanel");
+  const togglePasswordBtn = document.getElementById("togglePasswordBtn");
+  const showPassword = Boolean(
+    targetPanel === "password" && passwordPanel && passwordPanel.classList.contains("hidden")
+  );
   els.modelPanel.classList.toggle("hidden", !showModel);
   els.kbPanel.classList.toggle("hidden", !showKb);
   els.toggleModelBtn.classList.toggle("active", showModel);
   els.toggleKbBtn.classList.toggle("active", showKb);
+  if (passwordPanel) passwordPanel.classList.toggle("hidden", !showPassword);
+  if (togglePasswordBtn) togglePasswordBtn.classList.toggle("active", showPassword);
 }
 
 els.toggleModelBtn.addEventListener("click", () => toggleHeaderDrawer("model"));
@@ -1212,7 +1224,214 @@ document.addEventListener("click", (e) => {
   }
 });
 
+const authEls = {
+  loginGate: document.getElementById("loginGate"),
+  appShell: document.getElementById("appShell"),
+  loginForm: document.getElementById("loginForm"),
+  loginUsernameInput: document.getElementById("loginUsernameInput"),
+  loginPasswordInput: document.getElementById("loginPasswordInput"),
+  loginError: document.getElementById("loginError"),
+  loginSubmitBtn: document.getElementById("loginSubmitBtn"),
+  userBar: document.getElementById("userBar"),
+  userRoleBadge: document.getElementById("userRoleBadge"),
+  togglePasswordBtn: document.getElementById("togglePasswordBtn"),
+  logoutBtn: document.getElementById("logoutBtn"),
+  passwordPanel: document.getElementById("passwordPanel"),
+  closePasswordBtn: document.getElementById("closePasswordBtn"),
+  passwordForm: document.getElementById("passwordForm"),
+  oldPasswordInput: document.getElementById("oldPasswordInput"),
+  newPasswordInput: document.getElementById("newPasswordInput"),
+  confirmPasswordInput: document.getElementById("confirmPasswordInput"),
+  savePasswordBtn: document.getElementById("savePasswordBtn"),
+  passwordStatus: document.getElementById("passwordStatus"),
+};
+
+function showLoginGate(errorMsg = "") {
+  if (authEls.appShell) authEls.appShell.classList.add("hidden");
+  if (authEls.loginGate) authEls.loginGate.classList.remove("hidden");
+  if (authEls.loginError) {
+    if (errorMsg) {
+      authEls.loginError.textContent = errorMsg;
+      authEls.loginError.classList.remove("hidden");
+    } else {
+      authEls.loginError.textContent = "";
+      authEls.loginError.classList.add("hidden");
+    }
+  }
+  if (authEls.loginUsernameInput && !authEls.loginUsernameInput.value) {
+    authEls.loginUsernameInput.focus();
+  }
+}
+
+function showAppShell() {
+  if (authEls.loginGate) authEls.loginGate.classList.add("hidden");
+  if (authEls.appShell) authEls.appShell.classList.remove("hidden");
+}
+
+function applyAuthState(health) {
+  const authRequired = Boolean(health?.auth_required);
+  const authenticated = Boolean(health?.authenticated);
+  const user = health?.user || null;
+  state.user = user;
+
+  if (authRequired && !authenticated) {
+    toggleHeaderDrawer("none");
+    showLoginGate("");
+    return;
+  }
+
+  showAppShell();
+  if (authEls.userBar) authEls.userBar.classList.toggle("hidden", !authRequired);
+
+  if (authRequired && user) {
+    const isAdmin = user.role === "admin";
+    const roleLabel = isAdmin ? "管理员" : "网格员";
+    const displayName = user.display_name || user.username || "";
+    if (authEls.userRoleBadge) {
+      authEls.userRoleBadge.textContent = `${roleLabel}：${displayName}`;
+      authEls.userRoleBadge.className = `role-badge ${isAdmin ? "role-admin" : "role-grid"}`;
+    }
+    els.toggleKbBtn.classList.toggle("hidden", !isAdmin);
+    if (!isAdmin && !els.kbPanel.classList.contains("hidden")) {
+      toggleHeaderDrawer("none");
+    }
+  } else {
+    els.toggleKbBtn.classList.remove("hidden");
+  }
+}
+
+const nativeFetch = window.fetch.bind(window);
+window.fetch = async function wrappedAuthFetch(input, initOpts) {
+  const resp = await nativeFetch(input, initOpts);
+  const url = typeof input === "string" ? input : input?.url || "";
+  if (resp.status === 401 && url.startsWith("/api/") && !url.startsWith("/api/auth/login")) {
+    try {
+      const cloned = await resp.clone().json();
+      if (cloned?.code === "AUTH_REQUIRED") {
+        showLoginGate("登录状态已过期，请重新登录");
+      }
+    } catch {
+      if (!url.startsWith("/api/auth/")) {
+        showLoginGate("请先登录后再操作");
+      }
+    }
+  }
+  return resp;
+};
+
+if (authEls.loginForm) {
+  authEls.loginForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = (authEls.loginUsernameInput?.value || "").trim();
+    const password = authEls.loginPasswordInput?.value || "";
+    if (!username || !password) {
+      showLoginGate("请输入账号和密码");
+      return;
+    }
+    if (authEls.loginSubmitBtn) {
+      authEls.loginSubmitBtn.disabled = true;
+      authEls.loginSubmitBtn.textContent = "登录中...";
+    }
+    try {
+      const resp = await nativeFetch("/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, password }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showLoginGate(data.error || "账号或密码错误");
+        return;
+      }
+      if (authEls.loginPasswordInput) authEls.loginPasswordInput.value = "";
+      if (authEls.loginError) authEls.loginError.classList.add("hidden");
+      await refreshCatalogState();
+      showToast(`欢迎回来，${data.user?.display_name || data.user?.username || ""}`);
+    } catch (err) {
+      showLoginGate("登录请求失败，请检查网络连接");
+      console.error(err);
+    } finally {
+      if (authEls.loginSubmitBtn) {
+        authEls.loginSubmitBtn.disabled = false;
+        authEls.loginSubmitBtn.textContent = "登录系统";
+      }
+    }
+  });
+}
+
+if (authEls.togglePasswordBtn) {
+  authEls.togglePasswordBtn.addEventListener("click", () => toggleHeaderDrawer("password"));
+}
+
+if (authEls.closePasswordBtn) {
+  authEls.closePasswordBtn.addEventListener("click", () => toggleHeaderDrawer("none"));
+}
+
+if (authEls.logoutBtn) {
+  authEls.logoutBtn.addEventListener("click", async () => {
+    try {
+      await nativeFetch("/api/auth/logout", { method: "POST" });
+    } catch (err) {
+      console.error(err);
+    }
+    state.user = null;
+    toggleHeaderDrawer("none");
+    showLoginGate("");
+    showToast("已退出登录");
+  });
+}
+
+if (authEls.passwordForm) {
+  authEls.passwordForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const oldPassword = authEls.oldPasswordInput?.value || "";
+    const newPassword = authEls.newPasswordInput?.value || "";
+    const confirmPassword = authEls.confirmPasswordInput?.value || "";
+    const statusEl = authEls.passwordStatus;
+    const setStatus = (msg, ok = false) => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.className = `status-text ${msg ? (ok ? "status-ok" : "status-err") : ""}`;
+    };
+
+    if (newPassword.length < 6) {
+      setStatus("新密码至少需要 6 位", false);
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      setStatus("两次输入的新密码不一致", false);
+      return;
+    }
+
+    if (authEls.savePasswordBtn) authEls.savePasswordBtn.disabled = true;
+    setStatus("正在提交修改...", true);
+    try {
+      const resp = await fetch("/api/auth/change-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ old_password: oldPassword, new_password: newPassword }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setStatus(data.error || "修改失败", false);
+        return;
+      }
+      if (authEls.oldPasswordInput) authEls.oldPasswordInput.value = "";
+      if (authEls.newPasswordInput) authEls.newPasswordInput.value = "";
+      if (authEls.confirmPasswordInput) authEls.confirmPasswordInput.value = "";
+      setStatus(data.message || "密码已修改成功", true);
+      showToast("密码已修改成功");
+    } catch (err) {
+      setStatus("网络错误，修改失败", false);
+      console.error(err);
+    } finally {
+      if (authEls.savePasswordBtn) authEls.savePasswordBtn.disabled = false;
+    }
+  });
+}
+
 init().catch((err) => {
+  showAppShell();
   els.modeBadge.textContent = "加载失败，请刷新重试";
   console.error(err);
 });

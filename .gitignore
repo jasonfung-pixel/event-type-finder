@@ -9,6 +9,8 @@ venv/
 .env
 .env.*
 !deploy/.env.example
+data/users.json
+data/.auth_secret
 
 # User-uploaded backups & temp files
 data/*.default.json
