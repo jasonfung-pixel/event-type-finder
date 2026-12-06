@@ -1296,7 +1296,6 @@ const APP_TOKENS_KEY = "etf_app_tokens_v1";
 const APP_CACHED_CATALOG_KEY = "etf_cached_catalog_v1";
 const PRESET_SERVER_URLS = [
   "https://events.fyg456.bond",
-  "https://events.leonfung.xyz",
   "http://116.62.147.4",
 ];
 
