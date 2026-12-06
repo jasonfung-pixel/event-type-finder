@@ -930,8 +930,13 @@ function toggleHeaderDrawer(targetPanel) {
   const showKb = targetPanel === "kb" && els.kbPanel.classList.contains("hidden");
   const passwordPanel = document.getElementById("passwordPanel");
   const togglePasswordBtn = document.getElementById("togglePasswordBtn");
+  const usersPanel = document.getElementById("usersPanel");
+  const toggleUsersBtn = document.getElementById("toggleUsersBtn");
   const showPassword = Boolean(
     targetPanel === "password" && passwordPanel && passwordPanel.classList.contains("hidden")
+  );
+  const showUsers = Boolean(
+    targetPanel === "users" && usersPanel && usersPanel.classList.contains("hidden")
   );
   els.modelPanel.classList.toggle("hidden", !showModel);
   els.kbPanel.classList.toggle("hidden", !showKb);
@@ -939,6 +944,11 @@ function toggleHeaderDrawer(targetPanel) {
   els.toggleKbBtn.classList.toggle("active", showKb);
   if (passwordPanel) passwordPanel.classList.toggle("hidden", !showPassword);
   if (togglePasswordBtn) togglePasswordBtn.classList.toggle("active", showPassword);
+  if (usersPanel) usersPanel.classList.toggle("hidden", !showUsers);
+  if (toggleUsersBtn) toggleUsersBtn.classList.toggle("active", showUsers);
+  if (showUsers && typeof refreshUsersList === "function") {
+    refreshUsersList().catch(console.error);
+  }
 }
 
 els.toggleModelBtn.addEventListener("click", () => toggleHeaderDrawer("model"));
@@ -1244,6 +1254,19 @@ const authEls = {
   confirmPasswordInput: document.getElementById("confirmPasswordInput"),
   savePasswordBtn: document.getElementById("savePasswordBtn"),
   passwordStatus: document.getElementById("passwordStatus"),
+  toggleUsersBtn: document.getElementById("toggleUsersBtn"),
+  usersPanel: document.getElementById("usersPanel"),
+  closeUsersBtn: document.getElementById("closeUsersBtn"),
+  createUserForm: document.getElementById("createUserForm"),
+  newUserNameInput: document.getElementById("newUserNameInput"),
+  newUserRoleSelect: document.getElementById("newUserRoleSelect"),
+  newUserDisplayInput: document.getElementById("newUserDisplayInput"),
+  newUserPasswordInput: document.getElementById("newUserPasswordInput"),
+  genUserPwBtn: document.getElementById("genUserPwBtn"),
+  createUserBtn: document.getElementById("createUserBtn"),
+  createUserStatus: document.getElementById("createUserStatus"),
+  refreshUsersBtn: document.getElementById("refreshUsersBtn"),
+  usersListBody: document.getElementById("usersListBody"),
 };
 
 function showLoginGate(errorMsg = "") {
@@ -1292,11 +1315,16 @@ function applyAuthState(health) {
       authEls.userRoleBadge.className = `role-badge ${isAdmin ? "role-admin" : "role-grid"}`;
     }
     els.toggleKbBtn.classList.toggle("hidden", !isAdmin);
+    if (authEls.toggleUsersBtn) authEls.toggleUsersBtn.classList.toggle("hidden", !isAdmin);
     if (!isAdmin && !els.kbPanel.classList.contains("hidden")) {
+      toggleHeaderDrawer("none");
+    }
+    if (!isAdmin && authEls.usersPanel && !authEls.usersPanel.classList.contains("hidden")) {
       toggleHeaderDrawer("none");
     }
   } else {
     els.toggleKbBtn.classList.remove("hidden");
+    if (authEls.toggleUsersBtn) authEls.toggleUsersBtn.classList.add("hidden");
   }
 }
 
@@ -1426,6 +1454,256 @@ if (authEls.passwordForm) {
       console.error(err);
     } finally {
       if (authEls.savePasswordBtn) authEls.savePasswordBtn.disabled = false;
+    }
+  });
+}
+
+function generateStrongPassword(length = 12) {
+  const upper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  const lower = "abcdefghjkmnpqrstuvwxyz";
+  const digits = "23456789";
+  const all = upper + lower + digits;
+  const pick = (chars) => {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    return chars[buf[0] % chars.length];
+  };
+  const arr = [pick(upper), pick(upper), pick(lower), pick(lower), pick(digits), pick(digits)];
+  while (arr.length < length) arr.push(pick(all));
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const buf = new Uint32Array(1);
+    window.crypto.getRandomValues(buf);
+    const j = buf[0] % (i + 1);
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr.join("");
+}
+
+function renderUsersList(users = []) {
+  if (!authEls.usersListBody) return;
+  if (!users.length) {
+    authEls.usersListBody.innerHTML = '<div class="users-empty">暂无账号记录</div>';
+    return;
+  }
+  const adminCount = users.filter((u) => u.role === "admin").length;
+  const currentUsername = state.user?.username || "";
+  authEls.usersListBody.innerHTML = users
+    .map((u) => {
+      const isAdmin = u.role === "admin";
+      const isSelf = u.username === currentUsername;
+      const canDelete = !isSelf && !(isAdmin && adminCount <= 1);
+      const roleCls = isAdmin ? "role-admin" : "role-grid";
+      const roleText = isAdmin ? "管理员" : "网格员";
+      const safeUser = escapeHtml(u.username);
+      const safeDisplay = escapeHtml(u.display_name || roleText);
+      const delTitle = isSelf
+        ? "不能删除当前登录账号"
+        : isAdmin && adminCount <= 1
+          ? "至少保留 1 个管理员账号"
+          : "删除该账号";
+      return `
+        <div class="user-row" data-username="${safeUser}">
+          <div class="user-row-main">
+            <div class="user-row-meta">
+              <span class="role-badge ${roleCls}">${roleText}</span>
+              <span class="user-row-name">${safeUser}</span>
+              <span class="user-row-display">${safeDisplay}</span>
+              ${isSelf ? '<span class="self-tag">当前登录</span>' : ""}
+            </div>
+            <div class="user-row-actions">
+              <button type="button" class="btn-ghost btn-xs user-reset-toggle-btn" data-username="${safeUser}">重置密码</button>
+              <button type="button" class="btn-ghost btn-xs btn-danger-ghost user-delete-btn" data-username="${safeUser}" title="${escapeHtml(delTitle)}" ${canDelete ? "" : "disabled"}>删除</button>
+            </div>
+          </div>
+          <div class="user-reset-inline hidden">
+            <input type="password" class="user-reset-input" placeholder="输入新密码（至少 6 位）" minlength="6" autocomplete="new-password">
+            <button type="button" class="btn-primary btn-xs user-reset-save-btn" data-username="${safeUser}">保存新密码</button>
+            <button type="button" class="btn-ghost btn-xs user-reset-cancel-btn">取消</button>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function refreshUsersList() {
+  if (!authEls.usersListBody) return;
+  const resp = await fetch("/api/auth/users");
+  const data = await resp.json();
+  if (!resp.ok) {
+    authEls.usersListBody.innerHTML = `<div class="users-empty">${escapeHtml(data.error || "加载账号列表失败")}</div>`;
+    return;
+  }
+  renderUsersList(data.users || []);
+}
+
+if (authEls.toggleUsersBtn) {
+  authEls.toggleUsersBtn.addEventListener("click", () => toggleHeaderDrawer("users"));
+}
+
+if (authEls.closeUsersBtn) {
+  authEls.closeUsersBtn.addEventListener("click", () => toggleHeaderDrawer("none"));
+}
+
+if (authEls.refreshUsersBtn) {
+  authEls.refreshUsersBtn.addEventListener("click", () => {
+    refreshUsersList().catch(console.error);
+  });
+}
+
+if (authEls.genUserPwBtn && authEls.newUserPasswordInput) {
+  authEls.genUserPwBtn.addEventListener("click", () => {
+    const pw = generateStrongPassword(12);
+    authEls.newUserPasswordInput.value = pw;
+    authEls.newUserPasswordInput.type = "text";
+    const visBtn = authEls.createUserForm?.querySelector('.toggle-vis-btn[data-target="newUserPasswordInput"]');
+    if (visBtn) visBtn.textContent = "隐藏";
+  });
+}
+
+if (authEls.createUserForm) {
+  authEls.createUserForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = (authEls.newUserNameInput?.value || "").trim();
+    const role = authEls.newUserRoleSelect?.value || "grid";
+    const displayName = (authEls.newUserDisplayInput?.value || "").trim();
+    const password = authEls.newUserPasswordInput?.value || "";
+    const statusEl = authEls.createUserStatus;
+    const setStatus = (msg, ok = false) => {
+      if (!statusEl) return;
+      statusEl.textContent = msg;
+      statusEl.className = `status-text ${msg ? (ok ? "status-ok" : "status-err") : ""}`;
+    };
+
+    if (password.length < 6) {
+      setStatus("初始密码至少需要 6 位", false);
+      return;
+    }
+    if (authEls.createUserBtn) authEls.createUserBtn.disabled = true;
+    setStatus("正在创建账号...", true);
+    try {
+      const resp = await fetch("/api/auth/users", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username, role, password, display_name: displayName }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        setStatus(data.error || "新增账号失败", false);
+        return;
+      }
+      if (authEls.newUserNameInput) authEls.newUserNameInput.value = "";
+      if (authEls.newUserDisplayInput) authEls.newUserDisplayInput.value = "";
+      if (authEls.newUserPasswordInput) authEls.newUserPasswordInput.value = "";
+      renderUsersList(data.users || []);
+      setStatus(data.message || `已新增账号「${username}」`, true);
+      showToast(`已新增账号：${username}`);
+    } catch (err) {
+      setStatus("网络错误，新增失败", false);
+      console.error(err);
+    } finally {
+      if (authEls.createUserBtn) authEls.createUserBtn.disabled = false;
+    }
+  });
+}
+
+if (authEls.usersListBody) {
+  authEls.usersListBody.addEventListener("click", async (e) => {
+    const row = e.target.closest(".user-row");
+    if (!row) return;
+
+    const resetToggle = e.target.closest(".user-reset-toggle-btn");
+    if (resetToggle) {
+      const box = row.querySelector(".user-reset-inline");
+      if (box) {
+        box.classList.toggle("hidden");
+        if (!box.classList.contains("hidden")) {
+          box.querySelector(".user-reset-input")?.focus();
+        }
+      }
+      return;
+    }
+
+    const resetCancel = e.target.closest(".user-reset-cancel-btn");
+    if (resetCancel) {
+      const box = row.querySelector(".user-reset-inline");
+      if (box) {
+        const inp = box.querySelector(".user-reset-input");
+        if (inp) inp.value = "";
+        box.classList.add("hidden");
+      }
+      return;
+    }
+
+    const resetSave = e.target.closest(".user-reset-save-btn");
+    if (resetSave) {
+      const username = resetSave.dataset.username || "";
+      const inp = row.querySelector(".user-reset-input");
+      const newPassword = inp?.value || "";
+      if (newPassword.length < 6) {
+        showToast("新密码至少需要 6 位");
+        inp?.focus();
+        return;
+      }
+      resetSave.disabled = true;
+      try {
+        const resp = await fetch("/api/auth/users/reset-password", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, new_password: newPassword }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(data.error || "重设密码失败");
+          return;
+        }
+        renderUsersList(data.users || []);
+        showToast(data.message || `已重设「${username}」密码`);
+      } catch (err) {
+        showToast("网络错误，重设失败");
+        console.error(err);
+      } finally {
+        resetSave.disabled = false;
+      }
+      return;
+    }
+
+    const delBtn = e.target.closest(".user-delete-btn");
+    if (delBtn && !delBtn.disabled) {
+      const username = delBtn.dataset.username || "";
+      if (delBtn.dataset.confirm !== "1") {
+        delBtn.dataset.confirm = "1";
+        delBtn.textContent = "确认删除?";
+        window.setTimeout(() => {
+          if (delBtn.isConnected && delBtn.dataset.confirm === "1") {
+            delBtn.dataset.confirm = "";
+            delBtn.textContent = "删除";
+          }
+        }, 4000);
+        return;
+      }
+      delBtn.disabled = true;
+      try {
+        const resp = await fetch("/api/auth/users/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username }),
+        });
+        const data = await resp.json();
+        if (!resp.ok) {
+          showToast(data.error || "删除账号失败");
+          delBtn.disabled = false;
+          delBtn.dataset.confirm = "";
+          delBtn.textContent = "删除";
+          return;
+        }
+        renderUsersList(data.users || []);
+        showToast(data.message || `已删除账号「${username}」`);
+      } catch (err) {
+        showToast("网络错误，删除失败");
+        delBtn.disabled = false;
+        console.error(err);
+      }
     }
   });
 }

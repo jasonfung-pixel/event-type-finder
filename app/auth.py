@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import secrets
 import sys
 import threading
@@ -20,6 +21,7 @@ DEFAULT_SECRET_PATH = Path(__file__).resolve().parent.parent / "data" / ".auth_s
 SESSION_COOKIE_NAME = "etf_session"
 SESSION_TTL_SECONDS = 7 * 24 * 3600
 VALID_ROLES = {"admin", "grid"}
+VALID_USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{2,32}$")
 PBKDF2_ITERATIONS = 200_000
 
 
@@ -176,6 +178,94 @@ class AuthManager:
             new_hash = hash_password(new_password)
             updated_user = {**user, "password_hash": new_hash}
             self.users_by_name[username] = updated_user
+            self._persist_locked()
+
+    def list_users(self) -> list[dict]:
+        """Return sanitized user metadata sorted with admins first, never exposing hashes."""
+        with self._lock:
+            items = [
+                {
+                    "username": u["username"],
+                    "display_name": u["display_name"],
+                    "role": u["role"],
+                }
+                for u in self.users_by_name.values()
+            ]
+        items.sort(key=lambda item: (0 if item["role"] == "admin" else 1, item["username"]))
+        return items
+
+    def create_user(self, username: str, role: str, password: str, display_name: str = "") -> dict:
+        """Create a brand-new user account, rejecting duplicates or invalid fields."""
+        uname = username.strip()
+        if not VALID_USERNAME_RE.match(uname):
+            raise ValueError("账号名需为 2-32 位字母、数字、点、下划线或连字符")
+        if role not in VALID_ROLES:
+            raise ValueError(f"角色仅支持 admin 或 grid，收到：{role}")
+        if len(password) < 6:
+            raise ValueError("初始密码至少需要 6 位")
+        if not self.users_path:
+            raise ValueError("未配置账号存储文件")
+        pw_hash = hash_password(password)
+        with self._lock:
+            if uname in self.users_by_name:
+                raise FileExistsError(f"账号「{uname}」已存在")
+            record = {
+                "username": uname,
+                "display_name": display_name.strip() or ("管理员" if role == "admin" else "网格员"),
+                "role": role,
+                "password_hash": pw_hash,
+            }
+            self.users_by_name[uname] = record
+            if not self.secret:
+                self.secret = load_or_create_secret(self.secret_path)
+            self._persist_locked()
+        return {
+            "username": record["username"],
+            "display_name": record["display_name"],
+            "role": record["role"],
+        }
+
+    def reset_user_password(self, username: str, new_password: str) -> dict:
+        """Reset an existing user's password as an administrator."""
+        uname = username.strip()
+        if not uname:
+            raise ValueError("用户名不能为空")
+        if len(new_password) < 6:
+            raise ValueError("新密码至少需要 6 位")
+        if not self.users_path:
+            raise ValueError("未配置账号存储文件")
+        new_hash = hash_password(new_password)
+        with self._lock:
+            user = self.users_by_name.get(uname)
+            if not user:
+                raise KeyError(f"账号「{uname}」不存在")
+            updated = {**user, "password_hash": new_hash}
+            self.users_by_name[uname] = updated
+            self._persist_locked()
+        return {
+            "username": updated["username"],
+            "display_name": updated["display_name"],
+            "role": updated["role"],
+        }
+
+    def delete_user(self, username: str, acting_username: str = "") -> None:
+        """Delete a user account while preventing locking out the last admin."""
+        uname = username.strip()
+        if not uname:
+            raise ValueError("用户名不能为空")
+        if not self.users_path:
+            raise ValueError("未配置账号存储文件")
+        with self._lock:
+            user = self.users_by_name.get(uname)
+            if not user:
+                raise KeyError(f"账号「{uname}」不存在")
+            if acting_username and uname == acting_username:
+                raise ValueError("不能删除当前正在登录的账号")
+            if user["role"] == "admin":
+                admin_count = sum(1 for u in self.users_by_name.values() if u["role"] == "admin")
+                if admin_count <= 1:
+                    raise ValueError("系统至少需要保留 1 个管理员账号")
+            del self.users_by_name[uname]
             self._persist_locked()
 
     def set_user(self, username: str, role: str, password: str, display_name: str = "") -> None:

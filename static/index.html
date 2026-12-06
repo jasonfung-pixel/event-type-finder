@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>社会治理事件类型与上报助手</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261206-7">
+  <link rel="stylesheet" href="/static/styles.css?v=20261206-8">
 </head>
 <body>
   <section id="loginGate" class="login-gate hidden" aria-label="账号登录">
@@ -50,6 +50,7 @@
           <div id="modeBadge" class="mode-badge">正在检测服务状态...</div>
           <div class="header-btns">
             <button type="button" id="toggleModelBtn" class="btn-pill">模型配置</button>
+            <button type="button" id="toggleUsersBtn" class="btn-pill hidden">账号管理</button>
             <button type="button" id="toggleKbBtn" class="btn-pill">更新知识库</button>
           </div>
         </div>
@@ -83,6 +84,56 @@
             <span id="passwordStatus" class="status-text"></span>
           </div>
         </form>
+      </section>
+
+      <section id="usersPanel" class="drawer-panel hidden">
+        <div class="drawer-head">
+          <div>
+            <h3>账号与权限管理</h3>
+            <p class="drawer-sub">仅管理员可见可用，支持新增网格员或管理员账号、重设密码及安全删除账号。</p>
+          </div>
+          <button type="button" id="closeUsersBtn" class="btn-ghost btn-sm">收起</button>
+        </div>
+        <form id="createUserForm" class="users-create-form">
+          <div class="users-form-grid">
+            <label class="field">
+              <span>新账号名</span>
+              <input type="text" id="newUserNameInput" placeholder="如 grid02（2-32位字母/数字/_.-）" pattern="[A-Za-z0-9_.-]{2,32}" autocomplete="off" required>
+            </label>
+            <label class="field">
+              <span>角色权限</span>
+              <select id="newUserRoleSelect">
+                <option value="grid">网格员（检索/AI优化/本地模型）</option>
+                <option value="admin">管理员（含知识库与账号管理）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>显示名称（选填）</span>
+              <input type="text" id="newUserDisplayInput" placeholder="如：王网格员" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>初始密码（至少 6 位）</span>
+              <div class="key-input-wrap">
+                <input type="password" id="newUserPasswordInput" placeholder="输入密码或点随机生成" minlength="6" autocomplete="new-password" required>
+                <button type="button" class="btn-ghost btn-xs toggle-vis-btn" data-target="newUserPasswordInput">显示</button>
+                <button type="button" id="genUserPwBtn" class="btn-ghost btn-xs">随机生成</button>
+              </div>
+            </label>
+          </div>
+          <div class="drawer-actions">
+            <button type="submit" id="createUserBtn" class="btn-primary btn-sm">新增账号</button>
+            <span id="createUserStatus" class="status-text"></span>
+          </div>
+        </form>
+        <div class="users-list-wrap">
+          <div class="users-list-head">
+            <span>已有账号列表</span>
+            <button type="button" id="refreshUsersBtn" class="btn-ghost btn-xs">刷新列表</button>
+          </div>
+          <div id="usersListBody" class="users-list-body">
+            <div class="users-empty">打开面板后自动加载账号列表...</div>
+          </div>
+        </div>
       </section>
 
       <section id="modelPanel" class="drawer-panel hidden">
@@ -344,6 +395,6 @@
   </div>
 
   <div id="toast" class="toast hidden">已复制到剪贴板</div>
-  <script src="/static/app.js?v=20261206-7"></script>
+  <script src="/static/app.js?v=20261206-8"></script>
 </body>
 </html>

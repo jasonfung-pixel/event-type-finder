@@ -146,6 +146,15 @@ class EventFinderHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if route == "/api/auth/users":
+            if self._require_auth(required_role="admin") is None:
+                return
+            if not self.auth_manager.enabled:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "当前未启用账号认证模式"})
+                return
+            self._send_json(HTTPStatus.OK, {"users": self.auth_manager.list_users()})
+            return
+
         if route == "/api/health":
             auth_required = self.auth_manager.enabled
             user = self._current_user()
@@ -312,6 +321,9 @@ class EventFinderHandler(BaseHTTPRequestHandler):
             "/api/auth/login",
             "/api/auth/logout",
             "/api/auth/change-password",
+            "/api/auth/users",
+            "/api/auth/users/reset-password",
+            "/api/auth/users/delete",
             "/api/classify",
             "/api/optimize",
             "/api/model-test",
@@ -377,6 +389,92 @@ class EventFinderHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, {"status": "ok", "message": "密码已修改成功"})
+            return
+
+        if parsed.path == "/api/auth/users":
+            if self._require_auth(required_role="admin") is None:
+                return
+            if not self.auth_manager.enabled:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "当前未启用账号认证模式"})
+                return
+            username = str(body.get("username", "")).strip()
+            role = str(body.get("role", "grid")).strip()
+            password = str(body.get("password", ""))
+            display_name = str(body.get("display_name", "")).strip()
+            try:
+                created = self.auth_manager.create_user(
+                    username=username,
+                    role=role,
+                    password=password,
+                    display_name=display_name,
+                )
+            except FileExistsError as exc:
+                self._send_json(HTTPStatus.CONFLICT, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(
+                HTTPStatus.CREATED,
+                {
+                    "status": "ok",
+                    "message": f"已新增账号「{created['username']}」",
+                    "user": created,
+                    "users": self.auth_manager.list_users(),
+                },
+            )
+            return
+
+        if parsed.path == "/api/auth/users/reset-password":
+            if self._require_auth(required_role="admin") is None:
+                return
+            if not self.auth_manager.enabled:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "当前未启用账号认证模式"})
+                return
+            username = str(body.get("username", "")).strip()
+            new_password = str(body.get("new_password", ""))
+            try:
+                updated = self.auth_manager.reset_user_password(username, new_password)
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "ok",
+                    "message": f"已重设账号「{updated['username']}」的密码",
+                    "users": self.auth_manager.list_users(),
+                },
+            )
+            return
+
+        if parsed.path == "/api/auth/users/delete":
+            acting_user = self._require_auth(required_role="admin")
+            if acting_user is None:
+                return
+            if not self.auth_manager.enabled:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": "当前未启用账号认证模式"})
+                return
+            username = str(body.get("username", "")).strip()
+            try:
+                self.auth_manager.delete_user(username, acting_username=acting_user["username"])
+            except KeyError as exc:
+                self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "status": "ok",
+                    "message": f"已删除账号「{username}」",
+                    "users": self.auth_manager.list_users(),
+                },
+            )
             return
 
         if parsed.path == "/api/catalog/upload":

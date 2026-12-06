@@ -934,6 +934,138 @@ class AuthAndRBACTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
+    def test_admin_user_management_endpoints_and_guards(self) -> None:
+        os.environ["QUIET_LOGS"] = "1"
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            temp_catalog_path = td_path / "catalog.json"
+            users_path = td_path / "users.json"
+            shutil.copy2(CATALOG_PATH, temp_catalog_path)
+
+            manager = AuthManager.from_paths(users_path, td_path / ".auth_secret")
+            manager.set_user("admin1", "admin", "AdminPass99!", "主管理员")
+            manager.set_user("grid1", "grid", "GridPass88!", "一网格")
+
+            server = create_server(
+                host="127.0.0.1",
+                port=0,
+                catalog_path=temp_catalog_path,
+                users_path=users_path,
+            )
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            base = f"http://127.0.0.1:{port}"
+
+            def make_opener() -> urllib.request.OpenerDirector:
+                cj = http.cookiejar.CookieJar()
+                return urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj))
+
+            def req_json(
+                opener: urllib.request.OpenerDirector,
+                path: str,
+                payload: dict | None = None,
+            ) -> tuple[int, dict]:
+                data = None if payload is None else json.dumps(payload).encode("utf-8")
+                headers = {"Content-Type": "application/json"} if data is not None else {}
+                req = urllib.request.Request(
+                    f"{base}{path}",
+                    data=data,
+                    headers=headers,
+                    method="POST" if data is not None else "GET",
+                )
+                try:
+                    with opener.open(req) as resp:
+                        return resp.status, json.loads(resp.read().decode("utf-8"))
+                except urllib.error.HTTPError as err:
+                    return err.code, json.loads(err.read().decode("utf-8"))
+
+            try:
+                anon = make_opener()
+                with anon.open(f"{base}/") as r:
+                    html = r.read().decode("utf-8")
+                    self.assertIn("usersPanel", html)
+                    self.assertIn("toggleUsersBtn", html)
+
+                code, _ = req_json(anon, "/api/auth/users", None)
+                self.assertEqual(code, 401)
+                code, _ = req_json(anon, "/api/auth/users", {"username": "grid2", "role": "grid", "password": "Grid2Pass!"})
+                self.assertEqual(code, 401)
+
+                grid = make_opener()
+                code, _ = req_json(grid, "/api/auth/login", {"username": "grid1", "password": "GridPass88!"})
+                self.assertEqual(code, 200)
+                for p, pl in (
+                    ("/api/auth/users", None),
+                    ("/api/auth/users", {"username": "grid2", "role": "grid", "password": "Grid2Pass!"}),
+                    ("/api/auth/users/reset-password", {"username": "grid1", "new_password": "ResetPass1!"}),
+                    ("/api/auth/users/delete", {"username": "grid1"}),
+                ):
+                    code, body = req_json(grid, p, pl)
+                    self.assertEqual(code, 403, p)
+                    self.assertEqual(body.get("code"), "FORBIDDEN")
+
+                admin = make_opener()
+                code, _ = req_json(admin, "/api/auth/login", {"username": "admin1", "password": "AdminPass99!"})
+                self.assertEqual(code, 200)
+
+                code, listed = req_json(admin, "/api/auth/users", None)
+                self.assertEqual(code, 200)
+                self.assertEqual([u["username"] for u in listed["users"]], ["admin1", "grid1"])
+                for u in listed["users"]:
+                    self.assertNotIn("password_hash", u)
+
+                # Validation checks
+                code, _ = req_json(admin, "/api/auth/users", {"username": "bad name!", "role": "grid", "password": "Valid123!"})
+                self.assertEqual(code, 400)
+                code, _ = req_json(admin, "/api/auth/users", {"username": "grid2", "role": "grid", "password": "123"})
+                self.assertEqual(code, 400)
+                code, _ = req_json(admin, "/api/auth/users", {"username": "grid1", "role": "grid", "password": "Valid123!"})
+                self.assertEqual(code, 409)
+
+                # Create new grid account and verify login + RBAC
+                code, created = req_json(
+                    admin,
+                    "/api/auth/users",
+                    {"username": "grid2", "role": "grid", "password": "Grid2Init!", "display_name": "二网格员"},
+                )
+                self.assertEqual(code, 201)
+                self.assertEqual(created["user"]["username"], "grid2")
+
+                grid2 = make_opener()
+                code, _ = req_json(grid2, "/api/auth/login", {"username": "grid2", "password": "Grid2Init!"})
+                self.assertEqual(code, 200)
+                code, _ = req_json(grid2, f"/api/search?q={urllib.parse.quote('井盖')}&limit=3", None)
+                self.assertEqual(code, 200)
+                code, _ = req_json(grid2, "/api/catalog/reset", {})
+                self.assertEqual(code, 403)
+
+                # Admin resets grid2 password -> new login works
+                code, _ = req_json(
+                    admin,
+                    "/api/auth/users/reset-password",
+                    {"username": "grid2", "new_password": "Grid2Reset!"},
+                )
+                self.assertEqual(code, 200)
+                grid2_b = make_opener()
+                code, _ = req_json(grid2_b, "/api/auth/login", {"username": "grid2", "password": "Grid2Init!"})
+                self.assertEqual(code, 401)
+                code, _ = req_json(grid2_b, "/api/auth/login", {"username": "grid2", "password": "Grid2Reset!"})
+                self.assertEqual(code, 200)
+
+                # Self-delete guard & last-admin guard (cannot delete admin1 while logged in or as last admin)
+                code, _ = req_json(admin, "/api/auth/users/delete", {"username": "admin1"})
+                self.assertEqual(code, 400)
+
+                # Delete grid2 -> active session cookie stops working
+                code, _ = req_json(admin, "/api/auth/users/delete", {"username": "grid2"})
+                self.assertEqual(code, 200)
+                code, _ = req_json(grid2_b, f"/api/search?q={urllib.parse.quote('井盖')}&limit=3", None)
+                self.assertEqual(code, 401)
+            finally:
+                server.shutdown()
+                server.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
