@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>社会治理事件类型与上报助手</title>
+  <link rel="stylesheet" href="/static/styles.css?v=20261206-6">
+</head>
+<body>
+  <div class="page-shell">
+    <header class="hero">
+      <div class="hero-top">
+        <div>
+          <span class="eyebrow">基层智治报事件优化助手</span>
+          <h1>社会治理事件类型与上报助手</h1>
+          <p class="subtitle">输入现场情况或发送照片，点击「检索优化」直接全库计算所有板块契合度并推荐前 3 个事件类型，同时生成可复制、可再优化的上报内容。</p>
+        </div>
+        <div class="header-controls">
+          <div id="modeBadge" class="mode-badge">正在检测服务状态...</div>
+          <div class="header-btns">
+            <button type="button" id="toggleModelBtn" class="btn-pill">模型配置</button>
+            <button type="button" id="toggleKbBtn" class="btn-pill">更新知识库</button>
+          </div>
+        </div>
+      </div>
+
+      <section id="modelPanel" class="drawer-panel hidden">
+        <div class="drawer-head">
+          <div>
+            <h3>自定义模型 Key 与接口配置</h3>
+            <p class="drawer-sub">仅保存在当前浏览器本地，发起请求时用于调用对应文字/图形模型；留空则使用服务端默认配置。</p>
+          </div>
+          <button type="button" id="closeModelBtn" class="btn-ghost btn-sm">收起</button>
+        </div>
+        <div class="model-grid">
+          <div class="config-card">
+            <div class="config-card-title">文字模型（分类打分 / 描述优化 / 再优化）</div>
+            <label class="field">
+              <span>快速预设</span>
+              <select id="textPresetSelect">
+                <option value="">自定义 / 保持当前填写</option>
+                <option value="deepseek">DeepSeek 官方（deepseek-flash）</option>
+                <option value="deepseek-chat">DeepSeek Chat（deepseek-chat）</option>
+                <option value="openai">OpenAI（gpt-4o-mini）</option>
+                <option value="dashscope">通义千问 DashScope（qwen-plus）</option>
+                <option value="siliconflow">硅基流动 SiliconFlow（Qwen2.5-72B）</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>API Key（留空用服务端默认）</span>
+              <div class="key-input-wrap">
+                <input type="password" id="textApiKeyInput" placeholder="sk-..." autocomplete="off">
+                <button type="button" class="btn-ghost btn-xs toggle-vis-btn" data-target="textApiKeyInput">显示</button>
+              </div>
+            </label>
+            <div class="field-row">
+              <label class="field">
+                <span>接口地址 Base URL</span>
+                <input type="text" id="textBaseUrlInput" placeholder="https://api.deepseek.com/v1" autocomplete="off">
+              </label>
+              <label class="field">
+                <span>模型名称 Model</span>
+                <input type="text" id="textModelInput" placeholder="deepseek-flash" autocomplete="off">
+              </label>
+            </div>
+            <div class="card-foot-actions">
+              <button type="button" id="testTextModelBtn" class="btn-ghost btn-sm">测试文字模型</button>
+              <span id="textTestStatus" class="inline-status"></span>
+            </div>
+          </div>
+
+          <div class="config-card">
+            <div class="config-card-title">图形模型（图片识别分析）</div>
+            <label class="toggle compact-toggle">
+              <input type="checkbox" id="visionSameAsTextToggle">
+              <span>与文字模型共用同一套接口和 Key（需该模型支持识图）</span>
+            </label>
+            <div id="visionFieldsWrap">
+              <label class="field">
+                <span>快速预设</span>
+                <select id="visionPresetSelect">
+                  <option value="">自定义 / 保持当前填写</option>
+                  <option value="deepseek">DeepSeek 官方多模态（deepseek-flash）</option>
+                  <option value="openai">OpenAI 视觉（gpt-4o-mini）</option>
+                  <option value="dashscope-vl">通义千问视觉（qwen-vl-max）</option>
+                  <option value="siliconflow-vl">硅基流动视觉（Qwen2.5-VL-72B）</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>API Key（留空用服务端默认）</span>
+                <div class="key-input-wrap">
+                  <input type="password" id="visionApiKeyInput" placeholder="sk-..." autocomplete="off">
+                  <button type="button" class="btn-ghost btn-xs toggle-vis-btn" data-target="visionApiKeyInput">显示</button>
+                </div>
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>接口地址 Base URL</span>
+                  <input type="text" id="visionBaseUrlInput" placeholder="https://api.openai.com/v1" autocomplete="off">
+                </label>
+                <label class="field">
+                  <span>模型名称 Model</span>
+                  <input type="text" id="visionModelInput" placeholder="gpt-4o-mini" autocomplete="off">
+                </label>
+              </div>
+            </div>
+            <div class="card-foot-actions">
+              <button type="button" id="testVisionModelBtn" class="btn-ghost btn-sm">测试图形模型</button>
+              <span id="visionTestStatus" class="inline-status"></span>
+            </div>
+          </div>
+        </div>
+        <div class="drawer-actions">
+          <button type="button" id="saveModelsBtn" class="btn-primary btn-sm">保存本地配置</button>
+          <button type="button" id="resetModelsBtn" class="btn-ghost btn-sm">恢复服务端默认</button>
+          <span id="modelConfigStatus" class="inline-status"></span>
+        </div>
+      </section>
+
+      <section id="kbPanel" class="drawer-panel hidden">
+        <div class="drawer-head">
+          <div>
+            <h3>社区网格化治理知识库管理</h3>
+            <p id="kbSummaryText" class="drawer-sub">当前知识库加载中...</p>
+          </div>
+          <button type="button" id="closeKbBtn" class="btn-ghost btn-sm">收起</button>
+        </div>
+        <div class="kb-grid">
+          <div class="field-row">
+            <label class="field">
+              <span>选择新知识库文件（支持 .pdf / .md / .csv / .tsv / .xlsx / .docx / .json / .txt）</span>
+              <input type="file" id="kbFileInput" accept=".pdf,.md,.markdown,.txt,.csv,.tsv,.xlsx,.docx,.json">
+            </label>
+            <label class="field">
+              <span>更新方式</span>
+              <select id="kbModeSelect">
+                <option value="merge">增量追加 / 更新（保留现有目录，新增或更新匹配条目）</option>
+                <option value="replace">全量替换（用上传文件覆盖当前知识库）</option>
+              </select>
+            </label>
+          </div>
+          <label class="field">
+            <span>来源或版本说明（可选）</span>
+            <input type="text" id="kbSourceInput" placeholder="例如：2026年社区网格治理补充清单（不填默认使用文件名）" autocomplete="off">
+          </label>
+          <div class="drawer-actions">
+            <button type="button" id="uploadKbBtn" class="btn-primary btn-sm">上传并更新知识库</button>
+            <button type="button" id="downloadTemplateBtn" class="btn-ghost btn-sm">下载 CSV 导入模板</button>
+            <button type="button" id="resetKbBtn" class="btn-ghost btn-sm">恢复默认知识库</button>
+            <span id="kbUploadStatus" class="inline-status"></span>
+          </div>
+        </div>
+      </section>
+
+      <form id="searchForm" class="search-box">
+        <div id="dropZone" class="drop-zone">
+          <div class="input-row">
+            <textarea
+              id="queryInput"
+              rows="3"
+              placeholder="输入事件关键词、居民原话、现场速记，或直接粘贴/拖入现场照片..."
+              autocomplete="off"
+            ></textarea>
+            <div class="action-col">
+              <button type="submit" id="classifyBtn" class="btn-primary">检索优化</button>
+              <label for="imageInput" class="btn-upload" title="支持拍照、选图、拖拽或 Ctrl+V 粘贴">上传图片</label>
+              <input id="imageInput" type="file" accept="image/*" class="hidden">
+              <button type="button" id="clearBtn" class="btn-ghost">清空</button>
+            </div>
+          </div>
+          <div id="imagePreviewBox" class="image-preview hidden">
+            <img id="imagePreviewImg" alt="已选图片预览">
+            <div class="image-preview-meta">
+              <div id="imagePreviewName" class="image-name"></div>
+              <div class="image-hint">已就绪，点击「检索优化」或上传后自动识别事件类型并优化上报文字（支持手机拍照与电脑截图粘贴）</div>
+            </div>
+            <button type="button" id="removeImageBtn" class="btn-ghost">移除图片</button>
+          </div>
+        </div>
+        <div class="toolbar-row">
+          <label class="toggle">
+            <input type="checkbox" id="useLlmToggle" checked>
+            <span>启用 AI 语义与识图（支持使用自有模型 Key 或服务端默认配置）</span>
+          </label>
+          <span id="statsText" class="stats-text"></span>
+        </div>
+      </form>
+
+      <div class="examples-row">
+        <span class="examples-label">试试：</span>
+        <button type="button" class="chip" data-q="楼道电瓶车飞线充电">楼道电瓶车飞线充电</button>
+        <button type="button" class="chip" data-q="标有中国移动的井盖破损">标有中国移动的井盖破损</button>
+        <button type="button" class="chip" data-q="楼下烧烤店半夜油烟大还吵">楼下烧烤店半夜油烟大还吵</button>
+        <button type="button" class="chip" data-q="老板拖欠工人薪资">老板拖欠工人薪资</button>
+        <button type="button" class="chip" data-q="高龄独居老人多日未出门求助">高龄独居老人求助</button>
+        <button type="button" class="chip" data-q="小区景观灯不亮了">小区景观灯不亮了</button>
+      </div>
+    </header>
+
+    <main class="results-section">
+      <div id="statusBanner" class="status-banner hidden"></div>
+
+      <section id="reportBox" class="report-card hidden">
+        <div class="report-header">
+          <div class="report-title-wrap">
+            <h2 id="reportTitle">优化后的上报内容</h2>
+            <span id="reportBadge" class="badge report-badge">可直接复制报事件</span>
+            <span id="reportCharCount" class="badge seq-badge">0 字</span>
+          </div>
+          <div class="report-actions">
+            <button type="button" id="copyReportBtn" class="btn-primary btn-sm">复制</button>
+            <button type="button" id="copyReportWithTagBtn" class="btn-ghost btn-sm hidden">复制含事件类型</button>
+          </div>
+        </div>
+        <textarea id="optimizedDescInput" rows="3" placeholder="点击「检索优化」后，优化结果将显示在这里，可微调点位后点击「复制」..."></textarea>
+        <div id="placeholderWarn" class="placeholder-warn hidden">检测到内容开头仍有【请补充...】点位提示，建议先补全具体小区/楼栋名称后再复制上报。</div>
+        <div class="reoptimize-box">
+          <div class="reoptimize-row">
+            <input
+              type="text"
+              id="reoptimizePromptInput"
+              placeholder="输入自己的优化要求（如：精简到80字内、突出安全隐患、补充已劝导与拍照留痕）..."
+              autocomplete="off"
+            >
+            <button type="button" id="reoptimizeBtn" class="btn-accent btn-sm">再优化</button>
+          </div>
+          <div class="reopt-chips">
+            <span class="examples-label">快捷要求：</span>
+            <button type="button" class="reopt-chip" data-req="精简到80字以内，保留核心点位与问题">精简到80字内</button>
+            <button type="button" class="reopt-chip" data-req="重点突出公共安全隐患和急迫性，建议尽快处置">突出安全隐患</button>
+            <button type="button" class="reopt-chip" data-req="补充已现场核查、劝导提示并拍照留痕">补充已劝导留痕</button>
+            <button type="button" class="reopt-chip" data-req="改写为更正式规范的基层政务上报口吻">更正式规范</button>
+          </div>
+        </div>
+        <div class="report-tip">提示：每次「检索优化」「再优化」或「按此类型重拟描述」的结果都会自动保留在下方历史记录中，随时可回溯选用或复制。</div>
+      </section>
+
+      <div id="queryResultsBox" class="query-results-box hidden">
+        <div class="results-header">
+          <h2 id="resultsTitle">全库契合度推荐</h2>
+          <span id="resultsCount" class="results-count"></span>
+        </div>
+        <div id="resultsList" class="results-list"></div>
+        <details id="moreResultsBox" class="more-results hidden">
+          <summary id="moreResultsSummary">展开更多候选</summary>
+          <div id="moreResultsList" class="results-list more-list"></div>
+        </details>
+      </div>
+
+      <section id="historyBox" class="history-card hidden">
+        <div class="history-header">
+          <div class="report-title-wrap">
+            <h3>历史优化记录</h3>
+            <span id="historyCountBadge" class="badge seq-badge">0 条</span>
+          </div>
+          <div class="history-actions">
+            <button type="button" id="toggleHistoryBtn" class="btn-ghost btn-xs">收起</button>
+            <button type="button" id="clearHistoryBtn" class="btn-ghost btn-xs">清空记录</button>
+          </div>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+
+      <section id="librarySection" class="filters-panel library-section">
+        <div class="library-header">
+          <div class="report-title-wrap">
+            <h2>全部板块 · 事件分类学习库</h2>
+            <span id="libraryCount" class="badge seq-badge">查阅学习</span>
+          </div>
+          <button type="button" id="toggleLibraryBtn" class="btn-ghost btn-xs">展开学习</button>
+        </div>
+        <div id="sectorTabs" class="sector-tabs"></div>
+        <div id="libraryBody" class="library-body hidden">
+          <div id="l1Pills" class="l1-pills"></div>
+          <div id="libraryList" class="results-list library-list"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span>数据依据：《社会治理数字化平台事件标签分类指导目录（2024年试行版）》+ 市容环境设施补充</span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast hidden">已复制到剪贴板</div>
+  <script src="/static/app.js?v=20261206-6"></script>
+</body>
+</html>

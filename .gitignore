@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets & local runtime files
+.env
+.env.*
+!deploy/.env.example
+
+# User-uploaded backups & temp files
+data/*.default.json
+data/*.tmp
+*.zip
+*.tar.gz
+*.tgz
+
+# macOS / IDE
+.DS_Store
+.vscode/
+.idea/
