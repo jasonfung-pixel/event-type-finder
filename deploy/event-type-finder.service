@@ -1,0 +1,14 @@
+[Unit]
+Description=Social Governance Event Type Finder Web App
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/event-type-finder
+EnvironmentFile=-/opt/event-type-finder/.env
+ExecStart=/usr/bin/python3 -m app.server
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

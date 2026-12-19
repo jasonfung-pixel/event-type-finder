@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Secrets & local runtime files
+.env
+.env.*
+!deploy/.env.example
+data/users.json
+data/.auth_secret
+
+# User-uploaded backups & temp files
+data/*.default.json
+data/*.tmp
+*.zip
+*.tar.gz
+*.tgz
+
+# macOS / IDE
+.DS_Store
+.vscode/
+.idea/
+
+# Packaged desktop & Android client dependencies / build artifacts
+clients/node_modules/
+clients/dist-web/
+clients/desktop/dist/
+clients/android/.gradle/
+clients/android/local.properties
+clients/android/**/build/
+*.apk
+*.dmg
+*.exe
